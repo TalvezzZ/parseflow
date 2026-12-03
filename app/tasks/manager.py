@@ -190,7 +190,8 @@ class PersistentTaskManager:
 
     async def submit_parse(self, file_id: str, goal: str | None, data_id: str | None,
                            parse_mode: str = "auto",
-                           filename: str | None = None, content_type: str | None = None) -> TaskSubmitResponse:
+                           filename: str | None = None, content_type: str | None = None,
+                           media_options: dict | None = None) -> TaskSubmitResponse:
         await self.start()
         async with self._admission_lock:
             if not self._accepting:
@@ -200,7 +201,7 @@ class PersistentTaskManager:
                 self.execution_metrics.record_queue_rejection("full")
                 raise TaskQueueFullError(queue_depth, self.max_queue_size)
             record = TaskRecord(task_id=new_id("task"), file_id=file_id, filename=filename, content_type=content_type,
-                                goal=goal, parse_mode=parse_mode, data_id=data_id)
+                                goal=goal, parse_mode=parse_mode, data_id=data_id, media_options=media_options)
             persisted = False
             try:
                 await self.repository.create(record)
@@ -293,7 +294,8 @@ class PersistentTaskManager:
         if record is None or record.status not in TERMINAL_STATUSES:
             return None
         submitted = await self.submit_parse(record.file_id, record.goal, record.data_id, record.parse_mode,
-                                            record.filename, record.content_type)
+                                            record.filename, record.content_type,
+                                            media_options=record.media_options.model_dump() if record.media_options else None)
         created = await self.get(submitted.task_id)
         if created:
             await self.repository.update(created.task_id, created.revision, lambda item: setattr(item, "retry_of", task_id))

@@ -4,9 +4,9 @@ from app.skills.providers import ProviderRegistry
 
 
 class MediaPrepareSkill(Skill):
-    """音频或视频预处理入口；本版本只生成 ASR 前置产物，不执行语音识别。"""
+    """媒体探测、独立字幕/音轨阶段；未启用ASR与画面识别。"""
 
-    version = "0.5.0"
+    version = "0.6.0"
 
     def __init__(
         self,
@@ -31,7 +31,7 @@ class MediaPrepareSkill(Skill):
             version=self.version,
             kind="media_preprocessor",
             input_types=sorted(self.suffixes),
-            capabilities=["media_probe", "audio_normalization", "asr_preparation"],
+            capabilities=["media_probe", "audio_normalization", "asr_preparation", "subtitle_timeline", "cancellable_stages"],
             providers=[manifest["name"] for manifest in self.providers.list_manifests()],
             transcript_available=False,
         )
@@ -75,7 +75,7 @@ class MediaPrepareSkill(Skill):
                 return SkillResult(
                     status=result.status,
                     skill_name=self.name,
-                    data={**result.data, "attempts": attempts},
+                    data={**result.data, **({"document": result.document.model_dump()} if result.document else {}), "attempts": attempts},
                     warnings=result.warnings,
                     metrics=result.metrics,
                 )

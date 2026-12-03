@@ -20,7 +20,7 @@ class ImageParseSkill(Skill):
             version=self.version,
             kind="document_parser",
             input_types=["image/png", "image/jpeg", "image/webp", "image/bmp", "image/tiff"],
-            capabilities=["local_ocr", "text", "markdown", "bbox", "confidence"],
+            capabilities=["local_ocr", "text", "markdown", "bbox", "confidence", "layout_images"],
             providers=[manifest["name"] for manifest in self.providers.list_manifests()],
         )
 

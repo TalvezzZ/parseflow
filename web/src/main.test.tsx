@@ -1,7 +1,7 @@
 import { createRef, useState } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { OcrProofing, ParseModeSelector, SpreadsheetTables, ResultUnits, ArtifactDirectory, Table, TaskCenter, TaskView, ocrPages } from './main'
+import { App, MediaUploadOptions, MediaSummary, MediaTimeline, appendMediaOptions, mediaTimestamp, OcrProofing, ParseModeSelector, SpreadsheetTables, ResultUnits, ArtifactDirectory, Table, TaskCenter, TaskView, ocrPages, ocrCropUrl } from './main'
 import type { ParseMode } from './main'
 
 const task = { task_id: `task_${'1'.repeat(32)}`, file_id: `file_${'2'.repeat(32)}`, status: 'interrupted', created_at: new Date().toISOString(), result: { status: 'failed', artifacts: [], steps: [], warnings: [], metrics: {} } }
@@ -399,5 +399,178 @@ describe('Complete artifact directory', () => {
     fireEvent.click(screen.getByRole('button', { name: '加载更多产物' }))
     await screen.findByText('first.txt')
     expect((fetcher.mock.calls[0] as unknown as [string])[0]).toBe('/directory?offset=0&limit=100')
+  })
+})
+
+
+describe('media upload controls', () => {
+  const defaults = { audioMode: 'auto' as const, subtitleMode: 'auto' as const, audioIndex: '', subtitleIndex: '', subtitleLanguage: '' }
+  it('serializes media defaults and valid zero-based track selections only for media', () => {
+    const form = new FormData()
+    appendMediaOptions(form, 'clip.MP4', { ...defaults, audioIndex: '0', subtitleIndex: '2', subtitleLanguage: ' zho ' })
+    expect(Object.fromEntries(form)).toEqual({ media_audio_mode: 'auto', media_subtitle_mode: 'auto', audio_stream_index: '0', subtitle_stream_index: '2', subtitle_language: 'zho' })
+    const pdf = new FormData()
+    appendMediaOptions(pdf, 'report.pdf', { ...defaults, audioIndex: '3' })
+    expect([...pdf]).toHaveLength(0)
+  })
+  it('validates track indexes and language without leaking disabled preferences', () => {
+    for (const audioIndex of ['-1', '1.5', 'NaN', '9007199254740992']) expect(() => appendMediaOptions(new FormData(), 'a.wav', { ...defaults, audioIndex })).toThrow('非负整数')
+    expect(() => appendMediaOptions(new FormData(), 'a.wav', { ...defaults, subtitleLanguage: 'x'.repeat(33) })).toThrow('32')
+    const form = new FormData()
+    appendMediaOptions(form, 'a.wav', { ...defaults, audioMode: 'skip', subtitleMode: 'skip', audioIndex: '2', subtitleIndex: '3', subtitleLanguage: 'zho' })
+    expect(Object.fromEntries(form)).toEqual({ media_audio_mode: 'skip', media_subtitle_mode: 'skip' })
+  })
+  it.each(['clip.mp4', 'recording.wav', 'report.pdf'])('submits only applicable multipart controls for %s', async (filename) => {
+    const sent: FormData[] = []
+    const originalPath = window.location.pathname + window.location.search
+    class UploadRequest {
+      responseType = ''; response = { task_id: task.task_id }; status = 202; upload = {}; onload: (() => void) | null = null
+      open() {} getResponseHeader() { return null }
+      send(form: FormData) { sent.push(form); queueMicrotask(() => this.onload?.()) }
+    }
+    vi.stubGlobal('XMLHttpRequest', UploadRequest)
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown) => new Response(JSON.stringify(String(url).includes('/capabilities') ? { allowed_suffixes: ['.mp4', '.wav', '.pdf'], max_upload_bytes: 999999, task_filters: [] } : String(url).includes('/events') ? { items: [] } : String(url).includes(`/tasks/${task.task_id}`) ? task : { items: [] }), { headers: { 'Content-Type': 'application/json' } })))
+    const { container } = render(<App />)
+    fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [new File(['sample'], filename)] } })
+    fireEvent.submit(container.querySelector('form')!)
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0].get('parse_mode')).toBe('auto')
+    expect(sent[0].get('media_audio_mode')).toBe(filename.endsWith('.pdf') ? null : 'auto')
+    expect(sent[0].get('media_subtitle_mode')).toBe(filename.endsWith('.pdf') ? null : 'auto')
+    await waitFor(() => expect(screen.queryByText('正在创建任务…')).not.toBeInTheDocument())
+    window.history.replaceState({}, '', originalPath)
+  })
+  it('uses native labeled controls and explains video/audio defaults truthfully', () => {
+    function Controls() { const [value, onChange] = useState(defaults); return <MediaUploadOptions kind="video" value={value} onChange={onChange as any} /> }
+    render(<Controls />)
+    expect(screen.getByText(/默认提取已有文本字幕，不生成音频文件/)).toBeInTheDocument()
+    expect(screen.getByText(/不执行语音转写/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('音轨处理'), { target: { value: 'skip' } })
+    expect(screen.getByLabelText(/音轨编号/)).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('字幕处理'), { target: { value: 'skip' } })
+    expect(screen.getByLabelText(/字幕轨编号/)).toBeDisabled()
+    expect(screen.getByLabelText(/字幕语言/)).toHaveAttribute('maxlength', '32')
+  })
+  it('mounts media settings in App only after choosing media and hides them for PDF', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [], allowed_suffixes: ['.mp4', '.pdf'], max_upload_bytes: 999999, task_filters: [] }), { headers: { 'Content-Type': 'application/json' } })))
+    const { container } = render(<App />)
+    const input = container.querySelector('input[type=file]')!
+    expect(screen.queryByText('视频处理设置')).not.toBeInTheDocument()
+    fireEvent.change(input, { target: { files: [new File(['video'], 'clip.mp4', { type: 'video/mp4' })] } })
+    expect(await screen.findByText('视频处理设置')).toBeInTheDocument()
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'report.pdf', { type: 'application/pdf' })] } })
+    expect(screen.queryByText('视频处理设置')).not.toBeInTheDocument()
+  })
+})
+
+const mediaDocument = { document_type: 'video', metadata: { media: { media_type: 'video', duration_ms: 62500, format: 'matroska', video_streams: [{ width: 1920, height: 1080 }], audio_streams: [], subtitle_streams: [{ index: 2 }], selected_subtitle_stream_index: 2, stages: [{ name: 'probe', status: 'success' }, { name: 'audio', status: 'skipped', reason: 'not_requested' }], subtitle_available: true, transcript_available: false, asr_status: 'not_requested', subtitle_cue_count: 3, content_scope: 'subtitles', timeline_source: 'embedded_subtitle' } } }
+function MediaTask({ tab = 'overview' }: { tab?: string }) { return <TaskView task={{ ...task, status: 'succeeded', result: { ...task.result, status: 'succeeded', document: mediaDocument } } as any} document={mediaDocument} headingRef={createRef()} events={[]} plans={[]} tables={[]} representations={{}} artifacts={[]} activeTab={tab} setActiveTab={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} onDelete={vi.fn()} backToList={vi.fn()} /> }
+describe('media result scope', () => {
+  it('renders dimensions, original duration, stage outcomes and no-ASR warning without fetching timeline', () => {
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
+    render(<MediaTask />)
+    expect(screen.getByRole('heading', { name: '视频处理概览' })).toBeInTheDocument()
+    expect(screen.getByText('1920 × 1080')).toBeInTheDocument()
+    expect(screen.getByText('1 分 2 秒')).toBeInTheDocument()
+    expect(screen.getByText('已有文本字幕')).toBeInTheDocument()
+    expect(screen.getByText('按本次设置跳过')).toBeInTheDocument()
+    expect(screen.getByText(/未执行语音转写/)).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '字幕时间轴' })).toBeInTheDocument()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+  it('labels metadata-only audio without claiming speech content or frames', () => {
+    render(<MediaSummary media={{ ...mediaDocument.metadata.media, media_type: 'audio', subtitle_available: false, content_scope: 'metadata_only' }} />)
+    expect(screen.getByText('仅媒体信息')).toBeInTheDocument()
+    expect(screen.queryByText('画面尺寸')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '音频处理概览' })).toBeInTheDocument()
+  })
+  it('retains old payload-only media artifact views without fabricating a timeline', () => {
+    render(<TaskView task={{ ...task, status: 'succeeded', result: { ...task.result, status: 'succeeded', document: null } } as any} headingRef={createRef()} events={[]} plans={[]} tables={[]} representations={{}} artifacts={[{ artifact_id: 'old', filename: 'old.normalized.wav' }]} activeTab="artifacts" setActiveTab={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} onDelete={vi.fn()} backToList={vi.fn()} />)
+    expect(screen.getByText('old.normalized.wav')).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: '字幕时间轴' })).not.toBeInTheDocument()
+  })
+})
+
+describe('media subtitle timeline', () => {
+  it('formats long original timestamps and rejects invalid values', () => {
+    expect(mediaTimestamp(3661234)).toBe('01:01:01.234')
+    expect(mediaTimestamp(-1)).toBe('—')
+  })
+  it('uses the composite server cursor for equal-time subtitles and supports back navigation', async () => {
+    const fetch = vi.fn(async (url: unknown) => new Response(JSON.stringify(String(url).includes('after_index=7') ? { segments: [{ start_ms: 0, end_ms: 1200, text: '同时间第二条', source: 'embedded_subtitle', stream_index: 2, cue_index: 8 }], next_cursor: null } : { segments: [{ start_ms: 0, end_ms: 1000, text: '第一条', source: 'embedded_subtitle', stream_index: 2, cue_index: 7 }], next_cursor: { after_ms: 0, after_index: 7 } }), { headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetch)
+    render(<MediaTask tab="timeline" />)
+    expect(await screen.findByText('第一条')).toBeInTheDocument()
+    expect(fetch.mock.calls[0][0]).toContain('after_ms=0&after_index=-1&limit=100')
+    expect(screen.getByText('00:00:00.000–00:00:01.000')).toBeInTheDocument()
+    expect(screen.getByText('内嵌字幕 · 轨道 2')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    expect(await screen.findByText('同时间第二条')).toBeInTheDocument()
+    expect(fetch.mock.calls[1][0]).toContain('after_ms=0&after_index=7')
+    expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '上一页' }))
+    expect(await screen.findByText('第一条')).toBeInTheDocument()
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+  it('shows retry and empty states without fetching a full document', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ detail: { message: '暂时不可用' } }), { status: 503 })).mockResolvedValueOnce(new Response(JSON.stringify({ segments: [], next_cursor: null })))
+    vi.stubGlobal('fetch', fetch)
+    render(<MediaTimeline taskId="task-media" />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时不可用')
+    fireEvent.click(screen.getByRole('button', { name: '重试字幕' }))
+    expect(await screen.findByText('当前没有可显示的文本字幕。')).toBeInTheDocument()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch.mock.calls.every(([url]) => String(url).includes('/timeline?'))).toBe(true)
+  })
+  it('aborts stale requests and ignores results after switching task', async () => {
+    const pending: { url: string; signal: AbortSignal; resolve: (response: Response) => void }[] = []
+    vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve) => pending.push({ url, signal: init.signal as AbortSignal, resolve }))))
+    const { rerender } = render(<MediaTimeline taskId="task-old" />)
+    await waitFor(() => expect(pending).toHaveLength(1))
+    rerender(<MediaTimeline taskId="task-new" />)
+    await waitFor(() => expect(pending).toHaveLength(2))
+    expect(pending[0].signal.aborted).toBe(true)
+    pending[1].resolve(new Response(JSON.stringify({ segments: [{ start_ms: 1, end_ms: 2, text: '新任务字幕', source: 'embedded_subtitle', cue_index: 0 }], next_cursor: null })))
+    expect(await screen.findByText('新任务字幕')).toBeInTheDocument()
+    pending[0].resolve(new Response(JSON.stringify({ segments: [{ start_ms: 1, end_ms: 2, text: '旧任务字幕', source: 'embedded_subtitle', cue_index: 0 }], next_cursor: null })))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByText('旧任务字幕')).not.toBeInTheDocument()
+  })
+})
+
+
+describe('OCR image region reconstruction', () => {
+  const image = { filename: 'crop.png', relative_path: 'images/crop.png', page_number: 1, bbox: [10, 20, 50, 40], confidence: .9 }
+  const text = { kind: 'text', text: '文字', bbox: [0, 0, 20, 10], metadata: { confidence: .99 } }
+  const block = { kind: 'image', bbox: image.bbox, metadata: image }
+  const doc = { document_type: 'image', source_file: { file_id: 'file_1' }, metadata: { result_storage: { schema_version: 1 } }, pages: [{ page_number: 1, width: 100, height: 200, blocks: [text, block] }], images: [image] }
+  it('renders actual crop at page bbox and separates counts', () => {
+    render(<OcrProofing document={doc} taskId="task_1" />)
+    const crop = screen.getByRole('img', { name: '图片块 2：crop.png' })
+    expect(crop).toHaveAttribute('src', '/api/v1/tasks/task_1/result/files/images/crop.png')
+    expect(crop.parentElement).toHaveStyle({ left: '10%', top: '10%', width: '40%', height: '10%' })
+    expect(screen.getByText(/1 个文本块、1 个图片块/)).toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('button', { name: '图片块 2：crop.png' })[1])
+    expect(screen.getByText('图片块 2')).toBeInTheDocument()
+  })
+  it('merges omitted page images and deduplicates existing blocks', () => {
+    expect(ocrPages(doc)[0].blocks).toHaveLength(2)
+    expect(ocrPages({ ...doc, pages: [{ page_number: 1, width: 100, height: 200, blocks: [text] }] })[0].blocks).toHaveLength(2)
+  })
+  it('resolves legacy crop and refuses unsafe URLs', () => {
+    expect(ocrCropUrl(block, 'task_1', {}, [{ filename: 'crop.png', artifact_id: 'artifact_1', download_url: '/api/v1/tasks/task_1/artifacts/artifact_1' }])).toBe('/api/v1/tasks/task_1/artifacts/artifact_1')
+    expect(ocrCropUrl({ ...block, metadata: { relative_path: 'images/../../secret' } }, 'task_1', doc)).toBe('')
+  })
+  it('shows load error and resets when resource changes', () => {
+    const view = render(<OcrProofing document={doc} taskId="task_1" />)
+    fireEvent.error(screen.getByRole('img', { name: '图片块 2：crop.png' }))
+    expect(screen.getByText('图片加载失败')).toBeVisible()
+    view.rerender(<OcrProofing document={doc} taskId="task_2" />)
+    expect(screen.getByRole('img', { name: '图片块 2：crop.png' })).toHaveAttribute('src', '/api/v1/tasks/task_2/result/files/images/crop.png')
+    expect(screen.queryByText('图片加载失败')).not.toBeInTheDocument()
+  })
+  it('shows unavailable message when crop reference is missing', () => {
+    render(<OcrProofing document={{ ...doc, metadata: {} }} taskId="task_1" />)
+    expect(screen.getByText('图片文件不可用')).toBeVisible()
   })
 })

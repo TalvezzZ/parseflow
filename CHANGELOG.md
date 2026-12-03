@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.7.0 — 2026-12-03
+
+### Image-region extraction
+
+- Add optional lightweight PP-DocLayout-M detection to PDF/image OCR, saving bounded region crops with page-pixel coordinates and file references. No full PP-StructureV3 or formula/vision model is loaded.
+- Crop all qualifying nonduplicate image detections without a crop-count, candidate-box-count or prediction-item-count cap. Artifact pagination/preview limits do not truncate saved images; byte/disk errors remain explicit.
+- Preserve formula content as ordinary OCR text; accept image-only results when crops are present. Existing native PDF image extraction remains separate.
+- See `docs/ocr-layout-images.md` for scope, budgets and validation.
+
+### Video parsing phase 1
+
+- Independently probe video metadata, extract structured text subtitles and optionally normalize audio; video auto no longer creates a WAV or fails solely because it has no audio track. Standalone audio auto keeps normalization.
+- Add validated/persisted multipart media modes, subtitle language and stream indexes, retained on retry.
+- Replace blocking-thread FFmpeg calls with cancellable subprocesses, shared deadline, bounded logs, runtime disk/output budgets and atomic media output publication.
+- Add playback-relative subtitle timeline JSONL and composite-cursor paging, stage/content-scope overview, media upload controls and lazy timeline UI. No ASR, visual OCR, VTT or frame-analysis claim.
+- See `docs/video-parsing-phase1.md` for validation and scope.
+
 ## 1.6.1 — 2026-11-25
 
 PATCH release. Internal restructuring only: no new output format, endpoint, configuration
@@ -44,21 +61,6 @@ Measured on the release commit, not on a working tree with unrelated in-progress
 - Backend: 357 passed / 1 skipped.
 - Frontend: 39 passed, production build passed.
 - Image publication and production deployment were not performed.
-
-## Unreleased — image-region extraction
-
-- Add optional lightweight PP-DocLayout-M detection to PDF/image OCR, saving bounded region crops with page-pixel coordinates and file references. No full PP-StructureV3 or formula/vision model is loaded.
-- Crop all qualifying nonduplicate image detections without a crop-count, candidate-box-count or prediction-item-count cap. Artifact pagination/preview limits do not truncate saved images; byte/disk errors remain explicit.
-- Preserve formula content as ordinary OCR text; accept image-only results when crops are present. Existing native PDF image extraction remains separate.
-- See `docs/ocr-layout-images.md` for scope, budgets and validation.
-
-## Unreleased — video parsing phase 1
-
-- Independently probe video metadata, extract structured text subtitles and optionally normalize audio; video auto no longer creates a WAV or fails solely because it has no audio track. Standalone audio auto keeps normalization.
-- Add validated/persisted multipart media modes, subtitle language and stream indexes, retained on retry.
-- Replace blocking-thread FFmpeg calls with cancellable subprocesses, shared deadline, bounded logs, runtime disk/output budgets and atomic media output publication.
-- Add playback-relative subtitle timeline JSONL and composite-cursor paging, stage/content-scope overview, media upload controls and lazy timeline UI. No ASR, visual OCR, VTT or frame-analysis claim.
-- Existing version/tag stays unchanged until an explicit release request. See `docs/video-parsing-phase1.md` for validation and scope.
 
 ## 1.6.0 — 2026-11-15
 

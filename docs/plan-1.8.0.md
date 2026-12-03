@@ -1,106 +1,112 @@
-# ParseFlow v1.8.0 技术方案：资产投递（图片对外访问）
+# ParseFlow v1.8.0 技术方案：富格式导出与可选解析引擎
 
-状态：方案（未实现）。版本定位：**MINOR**（新增端点 + 新增配置项，见 [版本策略](versioning.md)）。
+状态：方案（未实现）。依赖 [v1.6.1](plan-1.6.1.md) 的渲染层与阶段 0 验证通过。依据见 [DocVortex 能力吸收决策记录](docvortex-adoption.md)。
 
-本版本解决"解析结果里的图片只能在本地取"的问题：给图片一个**有时效、可对外访问**的地址；没有对象存储时也能用；需要内联时按需取 base64，且不撑爆响应。
+版本定位：**MINOR**（见 [版本策略](versioning.md)）。新增 6 种输出格式与 1 个可选 PDF Provider，均向后兼容。两项能力共享同一个 optional extra 与同一套映射代码，属于同一交付物，**合并在一个 MINOR 内交付，不拆分为多个版本**。
 
 ## 目标与边界
 
-- 图片元数据中新增 `asset_id`、`url`、`url_expires_at`、`inline_url`，均为**附加字段**，不改变既有字段语义。
-- 提供两种取用方式：签名 URL 直接取二进制；`format=data-uri` 取 base64。
-- 默认不返回任何 base64；结果信封、任务 JSON、`result/document.json` 中**永远不含 base64**。
-- 本版本不实现对象存储同步；`S3CompatibleProvider` 只保留接口位置，不接线、不宣称可用。
-- 不改变 v1 既有契约；`path`/`artifact_dir` 等绝对路径继续在公开响应中剥离。
+- 一次解析、多种导出：Markdown、HTML、LaTeX、DOCX、EPUB、PDF、结构化 JSON，并支持对已完成的旧任务补导出，无需重解析。
+- 公式口径按实测校正：DOCX 为 OMML，HTML 为 LaTeX 定界符 + `docvortex-math` 类（供 MathJax 客户端渲染，**不是服务端 MathML**），LaTeX 为公式源码。
+- 可选解析引擎：`pdf.normal.docvortex` 作为**可选** Provider，默认值不变。
+- 两项能力共用 `parseflow[rich-export]` extra；未安装时能力如实降级，不伪装成功。
+- 不改变 v1 既有字段语义；新增导出入口必须受 `API_KEY` 保护且不泄露服务器路径。
+- 富格式依赖不进入主依赖；镜像默认不含该 extra。
+- 导出受 `TASK_MAX_RESULT_SIZE_MB` 与组合字节预算约束；超限显式报错，不静默截断。
+- 不替换 PaddleOCR：扫描件仍走既有 OCR 路由。
 
-## 现状（已具备的基础）
+---
 
-- 图片条目已有 `sha256`、`relative_path`、`content_type`、`width/height`、`size_bytes`、`page_number`。
-- `_public_document()` 已剥离 `path`、`artifact_dir` 等绝对路径。
-- 已有受鉴权的资源读取链路：`resolve_result_resource(workspace, storage_key)` 拒绝越界与符号链接。
-- 任务 artifact workspace 是图片的权威存储，路径形如 `data/artifacts/{task_id}/files/images/*.png`。
+## 阶段 2：富格式导出
 
-## 三个必须避开的约束
+### 渲染器接入
 
-1. **base64 不进结果。** `bounded_preview` 总预算 256KB 且会截断长字符串，一张 200KB 图片的 base64 会挤掉 `pages`/`tables`。
-2. **任务 JSON 是持久化的。** base64 进结果会写入 `data/tasks/{id}.json` 与 `result/document.json`，磁盘与查询成本一起放大。
-3. **列表接口重复发送。** 任务列表、结果查询、MCP 每次调用都会带上，必须保持每条百字节级。
-
-## 投递模式
-
-| 模式 | 结果字段 | 单条体积 | 适用 |
-|---|---|---|---|
-| `none` | 仅 `asset_id` 与既有元数据 | ~250B | 批量查询、任务列表 |
-| `url`（默认） | `url` + `url_expires_at` | ~350B | 前端 `<img>`、外部系统 |
-| `inline` | **不在结果中**，走独立端点 | 按需 | MCP/LLM、离线导出 |
-
-`ASSET_DELIVERY` 控制结果里是否带 URL；`inline` 不是结果模式，而是端点参数。
-
-## URL 提供者
+`app/render/renderers/docvortex.py` 实现 v1.6.1 定义的 renderer 接口：
 
 ```text
-AssetUrlProvider (协议)
-├─ SignedLocalProvider    本地文件 + HMAC 签名 URL（本版本实现）
-└─ S3CompatibleProvider   OSS/COS/MinIO/R2 预签名（仅保留接口，未接线）
+DocumentResult -> MiddleJson -> docvortex.render.render() -> RenderOutput
 ```
 
-签名算法：`sig = base64url(HMAC-SHA256(secret, "{task_id}|{asset_id}|{exp}"))[:32]`。
-`secret` 取 `ASSET_SIGNING_SECRET`，留空时复用 `API_KEY`；两者皆空时**不签发 URL**（返回 `asset_url_unavailable`），不降级为无签名地址。
+- 映射：`pages`→`PageInfo`，`blocks`→`Block`/`Span`，`tables`→表格块（含 `continues_prev` 续接），`images`→资产引用。
+- 资产：把我们 artifact 中的图片按引用物化到临时素材目录并校验 SHA256；缺失素材报错，不静默丢图。
+- 映射失败或渲染异常必须显式降级到内置 markdown 并记录 warning，不得返回空结果。
+- 依赖锁定小版本（`docvortex>=0.6.26,<0.7`）；升级需重跑导出基准与契约测试。
+- 安装体积基线：site-packages 约 281 MB / 93 个包（docvortex 22 MB、onnxruntime 85 MB、numpy 34 MB）。即使只用渲染也会拉入 onnxruntime，必须走 optional extra。
 
-## 端点
+### IR 映射约束（阶段 0 实测，必须满足）
 
-```text
-GET /api/v1/tasks/{task_id}/assets/{asset_id}?exp={epoch}&sig={signature}
-    -> 200 二进制，Content-Type 取自图片元数据，Cache-Control: private, max-age={ttl}
+1. 顶层块必须带 `index`；子块 `index` 必须等于父块 `index`。
+2. 声明 `file_suffix="pdf"` 时顶层块必须带归一化 bbox（0..1）；无几何信息的来源需改判来源类型或合成 bbox，不能伪造像素坐标。
+3. 图片只接受 `data:image/...;base64` 或相对 sidecar 路径；我们的 artifact 绝对路径必须转换后传入。
+4. `MiddleJson` 必须显式给 `is_full_document`。
+5. 表格正文是 HTML 字符串，不是单元格数组；我们的 `tables[].rows` 需先序列化为 HTML 表。
+6. PDF 导出缺 `extensions.docvortex_layout` 时回退 reflow；需要原始版式时须带该扩展，否则结果应标注为语义重排。
 
-GET /api/v1/tasks/{task_id}/assets/{asset_id}?exp=…&sig=…&format=data-uri
-    -> 200 {"data_uri": "data:image/png;base64,…", "content_type": …, "size_bytes": …}
-```
+### 旧任务补导出
 
-`asset_id` 形如 `sha256-<hex>`。解析顺序：校验签名与过期 → 在任务结果中按 `sha256` 找 `relative_path` → `resolve_result_resource` 取文件 → 校验大小预算。
+- 从任务 artifact 的 `result/document.json` 重建 IR；不重开源文件、不重跑解析。
+- 缺失完整 IR 的历史任务返回明确的不支持原因（如仅有有界预览），不伪造结果。
+- 补导出产物作为新 artifact 发布，沿用既有 `storage_key` 与下载鉴权。
 
-错误码：`asset_signature_invalid`、`asset_url_expired`、`asset_not_found`、`asset_too_large_for_inline`、`asset_url_unavailable`。
+### 对外入口
 
-## 预算
+- 任务级导出：`GET /api/v1/tasks/{task_id}/exports?format=docx|epub|pdf|html|latex|markdown|structured_content`，返回 artifact 引用而非内联字节。
+- 能力声明：能力接口如实列出当前可用格式；未安装 extra 时明确标注原因。
+- MCP 侧复用同一能力查询与导出入口，保持 opaque ID 语义。
 
-| 配置 | 默认 | 超限行为 |
-|---|---:|---|
-| `ASSET_LIST_MAX` | 100 | 截断并置 `images_truncated=true`，同时给出 `images_total` |
-| `ASSET_INLINE_MAX_BYTES` | 524288 | 413 `asset_too_large_for_inline` |
-| `ASSET_INLINE_MAX_COUNT` | 10 | 413（按请求计；本版本单资产端点用不到，为将来批量端点保留） |
-| `ASSET_URL_TTL_SECONDS` | 900 | 过期返回 403 `asset_url_expired` |
+---
 
-## 安全红线
+## 阶段 3：可选解析引擎与质量基准
 
-1. 签名 URL 必须校验 `exp` 与 `sig`，两者任一不通过即拒绝。
-2. `relative_path` 必须经 `resolve_result_resource` 解析，禁止直接拼接 `storage_key`。
-3. 预签名/签名 URL **不写入持久化结果**，只在响应时即时生成。
-4. 不提供无签名公开地址；对象存储若接入，bucket 必须私有且仅走预签名。
-5. `asset_id` 使用 `sha256`，不额外暴露内部目录结构。
+### Provider 适配
 
-## 配置项
+`app/skills/pdf/adapters/docvortex.py`：
 
-```text
-ASSET_DELIVERY=url|none        # 默认 url；none 时结果只给 asset_id
-ASSET_SIGNING_SECRET=          # 留空复用 API_KEY
-ASSET_URL_TTL_SECONDS=900
-ASSET_LIST_MAX=100
-ASSET_INLINE_MAX_BYTES=524288
-ASSET_INLINE_MAX_COUNT=10
-```
+- 实现 `Provider.parse(context) -> ProviderResult`，把 `MiddleJson` 映射为 `DocumentResult`（**复用阶段 2 的反向映射**，不维护两套逻辑）。
+- `pdf_structure=auto|off` 透传；Tagged PDF / PDF-UA 语义结果原样放入 `DocumentResult.extensions["docvortex_pdf_structure"]`，不丢原始角色与块关联。
+- 失败、超时、不可用均返回带错误码的 `ProviderResult`，由既有 fallback 机制降级到 `pdf.normal.pymupdf` 或 `pdf-inspector`。
+- 既有 `app/skills/pdf/adapters/mineru.py` 保持"边界已定义、未接线"状态，本版本不改其结论。
+- 默认 Provider 保持 `pdf.normal.pdf-inspector`；切换默认需另行评审并附基准证据与回滚开关。
 
-## 实施顺序
+### 解析质量基准
 
-1. `app/assets/delivery.py`：签名签发/校验、`AssetUrlProvider` 协议、`SignedLocalProvider`、data URI 编码与预算检查。
-2. `GET /api/v1/tasks/{task_id}/assets/{asset_id}` 二进制与 data-uri 两个分支。
-3. 结果投影注入 `asset_id`/`url`/`url_expires_at`/`inline_url`/`images_total`（在 `_public_document` 之后注入，不改 Provider）。
-4. 配置项、`.env.example`、能力声明。
-5. 测试：签名通过/篡改/过期、路径穿越、超大图、无 sha256 的图片、`ASSET_DELIVERY=none`、列表截断计数。
+新增 `scripts/benchmark_pdf_providers.py` 与 `tests/benchmarks/`：
+
+- 固定语料清单：`data/` 内真实教材 PDF（原生文字）+ 扫描件样本 + 多栏/跨页表格样本；清单入仓，样本文档不入仓。
+- 指标：每页耗时、峰值 RSS、表格结构正确率（人工真值子集）、公式还原率、中文空格脏率、失败率、输出体积。
+- 结果写入 `docs/pdf-provider-benchmark.md`，只报实测范围与环境，不做跨机推断。
+- 基准不进 PR 门禁，进 nightly；报告随版本归档。
+
+---
+
+## 执行顺序
+
+1. 实现 `DocumentResult → MiddleJson` 映射与最小渲染（markdown/html），与内置渲染器做等价对照。
+2. 接入 docx/epub/pdf/latex，逐格式验证结构与公式。
+3. 接资产物化与哈希校验；补缺失素材的失败路径。
+4. 开放导出端点与能力声明，接 `API_KEY` 与审计；打通旧任务补导出。
+5. 复用映射实现 Provider 适配与降级路径，打通 `PDF_NORMAL_PROVIDER` 选择与能力声明。
+6. 建语料清单与基准脚本，先跑基线留档，再跑三方对照并出报告。
+7. 补 optional extra 打包、镜像开关、配置、文档与迁移说明。
 
 ## 验收
 
-- 默认响应中图片条目含 `asset_id` 与签名 `url`，体积不超过 ~400B/条；不含任何 base64。
-- 签名 URL 可直接被浏览器 `<img>` 使用；篡改 `asset_id`/`exp`/`sig` 均返回 403，过期返回 403。
-- `format=data-uri` 在预算内返回合法 data URI，超预算返回 413 且不产生部分内容。
-- `ASSET_DELIVERY=none` 时结果不含 URL，其余字段不变。
-- 结果信封、任务 JSON、`result/document.json` 中检索不到 `data:image`。
-- 既有测试全部通过；新增端点与签名逻辑有独立测试覆盖。
+**导出（A 组）**
+
+- 同一任务可导出 7 种格式；DOCX 中公式为可编辑 OMML，HTML 为 LaTeX 定界符（MathJax 可渲染），LaTeX 为公式源码。
+- EPUB 可在主流阅读器打开且章节层级正确；PDF 正文可选择、表格为可选中文字的结构表；HTML 公式为 LaTeX 定界符（MathJax 可渲染）；LaTeX 表格可编译（需 `longtable`、`colortbl`）。
+- 旧任务可补导出且不读取源文件；仅有预览的任务如实报不支持。
+- 未安装 `rich-export` 时能力列表如实降级，导出请求返回明确错误码。
+- 导出体积、耗时、峰值内存有实测记录；超限路径返回显式错误；无路径泄露。
+
+**引擎（B 组）**
+
+- 三个 PDF Provider 可通过配置切换，任一失败可按既有策略降级且原因可查。
+- 扫描件仍进入 OCR 路由，不被新 Provider 路径吞掉。
+- `extensions` 中的结构信息在解析、存储、导出全链路保留。
+- 基准报告含环境、语料规模、逐指标实测值与局限说明。
+- 默认 Provider 未变更；如需变更，附基准证据与回滚方式。
+
+**共同**
+
+- 后端全量测试、前端单测与构建通过；新增失败与降级路径有测试覆盖。

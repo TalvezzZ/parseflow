@@ -56,6 +56,10 @@ def create_default_registry() -> SkillRegistry:
             max_pages=settings.pdf_ocr_max_pages,
             render_scale=settings.pdf_ocr_render_scale,
             max_page_pixels=settings.pdf_ocr_max_page_pixels,
+            layout_enabled=settings.ocr_layout_images_enabled,
+            layout_model_name=settings.ocr_layout_model_name,
+            layout_threshold=settings.ocr_layout_threshold,
+            layout_max_total_bytes=settings.ocr_layout_max_total_size_mb * 1024 * 1024,
         ))
     providers = ProviderRegistry(pdf_providers)
     image_providers = ProviderRegistry()
@@ -64,6 +68,10 @@ def create_default_registry() -> SkillRegistry:
             device=settings.image_ocr_device,
             lang=settings.image_ocr_lang,
             max_pixels=settings.image_ocr_max_pixels,
+            layout_enabled=settings.ocr_layout_images_enabled,
+            layout_model_name=settings.ocr_layout_model_name,
+            layout_threshold=settings.ocr_layout_threshold,
+            layout_max_total_bytes=settings.ocr_layout_max_total_size_mb * 1024 * 1024,
         ))
     word_providers = ProviderRegistry([MammothProvider()])
     office_providers = ProviderRegistry([
@@ -79,6 +87,9 @@ def create_default_registry() -> SkillRegistry:
             timeout_seconds=settings.media_timeout_seconds,
             max_duration_seconds=settings.media_max_duration_seconds,
             max_file_size_mb=settings.media_max_file_size_mb,
+            max_output_size_mb=settings.media_max_output_size_mb,
+            min_free_mb=settings.media_min_free_mb,
+            num_threads=settings.media_num_threads,
         ),
     ])
     excel_providers = ProviderRegistry([OpenpyxlProvider(

@@ -35,8 +35,8 @@ ParseFlow 是一个面向单机或可信内网环境的异步文档解析平台�
 - 表格：XLS/XLSX/XLSM、CSV、TSV，包含工作表、稀疏单元格、公式、合并单元格、表格和图片信息。
 - 演示：PPT/PPTX，提取幻灯片文本、表格、图片和组合形状。
 - 纯文本与结构化文本：TXT、Markdown、JSON、YAML、INI、配置文件、日志、SQL、HTML、XML、CSS、JavaScript/TypeScript 等。
-- 图片：PNG、JPG、WebP、BMP、TIFF 等，并支持 OCR Provider。
-- 音视频：MP3、WAV、M4A、AAC、FLAC、OGG、MP4、MOV、MKV、AVI、WebM 的受控媒体预处理；当前不提供语音转写。
+- 图片：PNG、JPG、WebP、BMP、TIFF等。OCR路径新增轻量版面图片区域检测，保存插图/照片/图表裁剪、页码和像素坐标；扫描PDF共用此阶段。公式仍按普通文字框识别，不加载公式模型、不生成LaTeX；图表仅提取图片，不理解或还原其数据。详见 [图片提取方案](ocr-layout-images.md)。
+- 音视频：MP3、WAV、M4A、AAC、FLAC、OGG、MP4、MOV、MKV、AVI、WebM。当前工作区新增独立探测/字幕/音轨阶段、文本字幕时间轴、按需视频WAV及可取消预算处理；尚未提供ASR或画面识别。视频默认不生成WAV，无音轨视频仍可返回元信息和文本字幕。
 
 所有解析结果收敛为统一文档结果：正文、Markdown、页面/块、表格、图片、警告、执行步骤、指标和 artifact。
 
@@ -45,7 +45,7 @@ ParseFlow 是一个面向单机或可信内网环境的异步文档解析平台�
 - 新任务的完整结构化内容保存到 `result/document.json`，`result/manifest.json` 描述单元和数据块；任务详情仅返回有界 `document` 预览与 `result_ref`，不再承载完整正文。
 - 任务元数据继续使用JSON文件持久化，没有新增SQL任务仓库。相对存储引用和opaque ID用于访问，不接受任意本地路径，也不泄露绝对路径。
 - `GET /api/v1/tasks/{task_id}/result` 获取结果目录；`GET /api/v1/tasks/{task_id}/result/units/{unit_id}/records?offset=0&limit=100` 按单元读取记录。完整文档通过artifact下载。
-- 页面、幻灯片、块、表格等按Provider真实结构拆分；Word不强行按不可靠页码拆分，音视频仍只保存已有预处理结果。
+- 页面、幻灯片、块、表格等按Provider真实结构拆分；Word不强行按不可靠页码拆分。音视频结构化结果包含阶段摘要和已有文本字幕块；字幕保留播放器相对时间，不视为ASR或完整语音转录。
 - 旧任务内嵌文档和旧Excel SQLite结果继续可读，不自动批量迁移。预览缩减与实际解析截断分别标记；仅预览缩减不意味着任务 `partial`。
 - Artifact 使用 `artifact_id` 管理，按任务进行受控下载：
   - `GET /api/v1/tasks/{task_id}/artifacts`

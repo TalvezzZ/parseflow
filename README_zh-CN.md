@@ -6,9 +6,7 @@ ParseFlow 接收单个文件，自动选择合适的解析流程，并在 Web �
 
 [English](README.md) · **简体中文**
 
-当前工作版本为 **1.6.1**，这是一个 PATCH 版本，把结果表示的生成抽取到渲染层。输出格式、端点、默认 Provider 与结果字段语义均未改变；四个已迁移 Provider（PyMuPDF、PaddleOCR、PPT、Excel）的 markdown 与纯文本输出与 1.6.0 字节一致，并由回归测试把关。1.6.0 的统一结果文件存储保持不变。参见[渲染层方案](docs/plan-1.6.1.md)与[版本策略](docs/versioning.md)。
-
-1.6.1 的验证在发布提交上执行：后端 357 passed / 1 skipped，前端 39 passed，生产构建通过。镜像发布与生产部署未执行。
+当前版本 **1.7.0** 新增内嵌文本字幕提取、按播放时间查询的字幕时间轴，以及扫描 PDF 和独立图片的 OCR 版面切图。详见[发布方案](docs/plan-1.7.0.md)。
 
 ## 核心特性
 
@@ -124,7 +122,7 @@ uv sync --group ocr
 
 ParseFlow 首次处理扫描/图片型 PDF 或受支持的独立图片时，`pdf.ocr.paddle` 或 `image.ocr.paddle` Provider 会自动初始化 PaddleOCR，并把所需模型文件下载到 PaddleOCR 本地缓存（通常为 `~/.paddlex/official_models`）。后续请求复用该缓存，不需要云端 OCR 服务。
 
-当前工作树还在 OCR 路由中启用了图片区域抽取，使用独立的 `LayoutDetection` 模块与 `PP-DocLayout-M`（模型文件约 22.6 MB；运行时内存更大）。它**不会**初始化完整的 PP-StructureV3 流水线：不加载公式、表格结构、图表转数据或图片描述模型。公式区域仍是普通 OCR 文本框；不承诺数学保真或 LaTeX。
+1.7.0 在 OCR 路由中支持图片区域抽取，使用独立的 `LayoutDetection` 模块与 `PP-DocLayout-M`（模型文件约 22.6 MB；运行时内存更大）。它**不会**初始化完整的 PP-StructureV3 流水线：不加载公式、表格结构、图表转数据或图片描述模型。公式区域仍是普通 OCR 文本框；不承诺数学保真或 LaTeX。
 
 `OCR_LAYOUT_IMAGES_ENABLED=true` 控制该阶段。`OCR_LAYOUT_THRESHOLD=0.5` 选择有效检测；**没有裁剪数量上限**。`OCR_LAYOUT_MAX_IMAGES` 不再使用，包括旧的环境覆盖。每个符合条件的非重复检测都会被裁剪；候选框与预测项数量都不会静默截断检测器输出。`OCR_LAYOUT_MAX_TOTAL_SIZE_MB=50` 仍是独立的字节预算：磁盘/写入/字节失败产生警告与 partial 状态，而不是伪造完整结果。任务预览/artifact 分页不会限制已保存的完整图片集合。检测到的插图/照片/图表区域成为图片文件，带页面像素框与来源 `layout_crop`。图表裁剪是图片，不是重建的图表数据。有图片裁剪但无文本的页面也能产生有效结果。检测失败会保留可用文本并给出警告/partial 状态；将开关设为 false 可恢复纯文本 OCR。首次使用可能把版面模型下载到 Paddle 缓存。原生 PyMuPDF 图片路径保持独立。
 
@@ -339,7 +337,7 @@ curl -H 'X-API-Key: replace-with-a-long-random-secret' http://127.0.0.1:8080/mcp
 
 - [`docs/roadmap.md`](docs/roadmap.md) —— 当前基线、已确认的架构决策与发布顺序；
 - [`docs/plan-1.6.1.md`](docs/plan-1.6.1.md) —— 渲染层解耦（已完成并发布）；
-- [`docs/plan-1.7.0.md`](docs/plan-1.7.0.md) —— 富格式导出与可选解析引擎（方案）；
+- [`docs/plan-1.8.0.md`](docs/plan-1.8.0.md) —— 富格式导出与可选解析引擎（方案）；
 - [`docs/plan-1.6.0.md`](docs/plan-1.6.0.md) —— 统一文件结果与完整 Excel 坐标（已发布）；
 - [`docs/versioning.md`](docs/versioning.md) —— 版本号判定规则；
 - [`CHANGELOG.md`](CHANGELOG.md) —— 未发布变更与兼容性说明；

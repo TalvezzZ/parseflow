@@ -33,6 +33,16 @@ class TaskResultEnvelope(BaseModel):
     error: dict[str, Any] | None = None
 
 
+class MediaTaskOptions(BaseModel):
+    """Only approved media options; no arbitrary commands or filesystem paths."""
+
+    media_audio_mode: Literal["auto", "skip", "normalize"] = "auto"
+    media_subtitle_mode: Literal["auto", "skip", "extract"] = "auto"
+    audio_stream_index: int | None = Field(default=None, ge=0, le=10000)
+    subtitle_stream_index: int | None = Field(default=None, ge=0, le=10000)
+    subtitle_language: str | None = Field(default=None, max_length=32, pattern=r"^[A-Za-z0-9_-]*$")
+
+
 class TaskRecord(BaseModel):
     """Durable internal task record. `request` contains opaque IDs only."""
 
@@ -46,6 +56,7 @@ class TaskRecord(BaseModel):
     status: TaskStatus = "queued"
     goal: str | None = None
     parse_mode: Literal["auto", "standard", "enhanced"] = "auto"
+    media_options: MediaTaskOptions | None = None
     data_id: str | None = Field(default=None, max_length=128)
     retry_of: str | None = None
     cancel_requested: bool = False
@@ -77,6 +88,7 @@ class TaskListResponse(BaseModel):
 class CapabilitiesResponse(BaseModel):
     allowed_suffixes: list[str]
     max_upload_bytes: int
+    max_upload_bytes_by_suffix: dict[str, int] = Field(default_factory=dict)
     max_result_bytes: int
     task_filters: list[str]
     parse_modes: list[Literal["auto", "standard", "enhanced"]] = Field(default_factory=lambda: ["auto", "standard", "enhanced"])

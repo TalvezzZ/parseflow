@@ -2,7 +2,7 @@
 
 状态：分析完成（2026-11-24）；阶段 0 可行性验证**通过**（见第 6 节）。
 
-本文记录对 [myhloli/DocVortex](https://github.com/myhloli/DocVortex) 的评估结论、吸收范围与不吸收范围，作为 1.6.1–1.8.0 各阶段方案的依据。结论基于其公开 README（中/英）、`pyproject.toml`、`docs/ARCHITECTURE.md`、`docs/JSON_PROTOCOL.md`、`docs/sdk-0.4.md`、PyPI 元数据与仓库结构；**未实跑其基准，未逐行审阅其 Rust 实现**。
+本文记录对 [myhloli/DocVortex](https://github.com/myhloli/DocVortex) 的评估结论、吸收范围与不吸收范围，作为 1.6.1–1.9.0 各阶段方案的依据。结论基于其公开 README（中/英）、`pyproject.toml`、`docs/ARCHITECTURE.md`、`docs/JSON_PROTOCOL.md`、`docs/sdk-0.4.md`、PyPI 元数据与仓库结构；**未实跑其基准，未逐行审阅其 Rust 实现**。
 
 ## 1. 对方画像（公开事实）
 
@@ -53,11 +53,11 @@ A1 是收益最大项。A3（CJK 空格判据）经实测否决：字符级判�
 | B2 | `render`（内存产物）与 `export`（落盘+素材+哈希）分离 | `generate_document_exports` 一函数全包 | 1.6.1 拆分，保留预算与原子发布 |
 | B3 | 协议带 `schema` 身份与版本号 | `result/manifest.json` 无 schema 字段 | 1.6.1 增字段 + schema 快照 |
 | B4 | 未知字段不丢弃（`extensions` 原样保留） | 有 `extensions` 字段，无保留契约 | 1.6.1 契约测试 |
-| B5 | 静态公开 API 清单 + 签名冻结契约测试 | Provider/Skill 仅口头契约 | 1.9.0 |
+| B5 | 静态公开 API 清单 + 签名冻结契约测试 | Provider/Skill 仅口头契约 | 1.10.0 |
 | B6 | 重构不改协议、改协议必升版本 | 无判定规则 | 1.6.1 写入方案约束 |
-| B7 | Bundle 载入后可再导出新格式 | 有 `result/manifest.json`，但老任务不能补导出 | 1.7.0 随 A1 成立 |
+| B7 | Bundle 载入后可再导出新格式 | 有 `result/manifest.json`，但老任务不能补导出 | 1.8.0 随 A1 成立 |
 | B8 | 原生边界纪律（纯计算不含业务、桥接只搬运、借用不接管、GIL 显式释放） | 无原生扩展，暂无此问题 | 未来上原生时执行 |
-| B9 | 基准测试与发布验证工具进仓库 | 有 305 测试，缺质量基准 | 1.7.0 建 `tests/benchmarks/` |
+| B9 | 基准测试与发布验证工具进仓库 | 有 305 测试，缺质量基准 | 1.8.0 建 `tests/benchmarks/` |
 
 ### 3.3 明确不吸收
 
@@ -70,7 +70,7 @@ A1 是收益最大项。A3（CJK 空格判据）经实测否决：字符级判�
 
 | 风险 | 说明 | 应对 |
 |---|---|---|
-| 技术赌点 | 能否用我们自己的数据构造合法 `MiddleJson` 并在不重开源文件的前提下渲染 | 阶段 0 门禁验证；不通过则 v1.7.0 降级为自研 renderer |
+| 技术赌点 | 能否用我们自己的数据构造合法 `MiddleJson` 并在不重开源文件的前提下渲染 | 阶段 0 门禁验证；不通过则 v1.8.0 降级为自研 renderer |
 | 许可 | README 写 MIT，`pyproject.toml` 的 `license` 字段为 `MIT AND Apache-2.0 AND BSD-3-Clause` | 仅以 optional extra 方式依赖，由用户自行安装；随包分发前须法务确认 |
 | 版本漂移 | 0.6.x 高频迭代且废弃过环境变量 | 锁定小版本 + 契约测试 + 升级需过基准 |
 | 平台收窄 | 无 sdist、弃 Intel Mac、不支持 free-threaded | 不进入默认安装路径；Docker 内固定平台 |
@@ -84,15 +84,15 @@ A1 是收益最大项。A3（CJK 空格判据）经实测否决：字符级判�
 |---|---|---|---|---|
 | 0 | 可行性验证（门禁） | 1.6.1 内 | — | [plan-1.6.1](plan-1.6.1.md) |
 | 1 | 渲染层解耦 + 中文/表格质量修复 + schema 版本 | 1.6.1 | PATCH | [plan-1.6.1](plan-1.6.1.md) |
-| 2 | 富格式导出（7 格式） | 1.7.0 | MINOR | [plan-1.7.0](plan-1.7.0.md) |
-| 3 | 可选解析引擎接入 + 三方基准 | 1.7.0（与阶段 2 合并） | MINOR | [plan-1.7.0](plan-1.7.0.md) |
-| 4 | 格式覆盖扩展 + 公开契约冻结 + 分发（按需） | 1.9.0（未排期） | MINOR | [plan-1.9.0](plan-1.9.0.md) |
+| 2 | 富格式导出（7 格式） | 1.8.0 | MINOR | [plan-1.8.0](plan-1.8.0.md) |
+| 3 | 可选解析引擎接入 + 三方基准 | 1.8.0（与阶段 2 合并） | MINOR | [plan-1.8.0](plan-1.8.0.md) |
+| 4 | 格式覆盖扩展 + 公开契约冻结 + 分发（按需） | 1.10.0（未排期） | MINOR | [plan-1.10.0](plan-1.10.0.md) |
 
 阶段 2 与阶段 3 合并的原因：两者共用同一个 optional extra、同一套 `DocumentResult ↔ MiddleJson` 映射代码与同一套验收环境，拆分只会制造两次发布而无新增交付价值。
 
 ## 6. 阶段 0 验证结论（2026-11-24，通过）
 
-**结论：通过。** 在不读取任何源文档的前提下，用外部构造的 `MiddleJson` 成功渲染出全部 7 种格式，技术赌点解除，v1.7.0 按借力方案推进（不改自研路线）。
+**结论：通过。** 在不读取任何源文档的前提下，用外部构造的 `MiddleJson` 成功渲染出全部 7 种格式，技术赌点解除，v1.8.0 按借力方案推进（不改自研路线）。
 
 验证脚本：[`scripts/spike_docvortex_render.py`](../scripts/spike_docvortex_render.py)。环境：docvortex 0.6.26、Python 3.12.12、macOS arm64、独立 venv（未进入项目依赖）。注意：本机直连 `files.pythonhosted.org` 超时，安装走清华镜像。
 

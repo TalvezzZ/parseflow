@@ -20,12 +20,12 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from mcp.server.transport_security import TransportSecuritySettings
 
 from app.agent.executor import SkillExecutor
-from app.agent.pipeline import OfficeParsePipeline
 from app.assets import (AssetError, AssetSigner, SignedLocalProvider, asset_id_from_sha256,
                         encode_data_uri, sha256_from_asset_id)
+from app.agent.pipeline import OfficeParsePipeline
 from app.config import get_settings
 from app.documents.models import FileInput, ParseContext, ParseOptions
-from app.files import LocalFileStore, StoredFilePublic
+from app.files import VIDEO_SUFFIXES, LocalFileStore, StoredFilePublic
 from app.observability import HttpMetrics, JsonFormatter, TaskExecutionMetrics, logger
 from app.planning.models import now
 from app.planning.rule_planner import RuleBasedPlanner
@@ -36,7 +36,7 @@ from app.tasks.artifacts import ArtifactRepository
 from app.tasks.events import TaskEventList
 from app.tasks.exports import ExportLimitExceeded, generate_document_exports
 from app.tasks.manager import PersistentTaskManager, TaskQueueFullError
-from app.tasks.models import ArtifactListResponse, CapabilitiesResponse, TaskListResponse, TaskRecord, TaskResultEnvelope, TaskSubmitResponse
+from app.tasks.models import MediaTaskOptions, ArtifactListResponse, CapabilitiesResponse, TaskListResponse, TaskRecord, TaskResultEnvelope, TaskSubmitResponse
 from app.tasks.repository import FileTaskRepository
 from app.tasks.retention import TaskStorageReclaimer
 from app.skills.excel.store import ExcelPageTooLarge, read_sheet_page
@@ -57,7 +57,7 @@ logger.setLevel(settings.log_level.upper())
 data_root = Path(settings.data_dir).resolve()
 data_directory_lock = DataDirectoryLock(data_root)
 file_store = LocalFileStore(str(data_root / "files"), settings.file_max_size_mb, settings.file_allowed_suffixes,
-                            min_free_mb=settings.storage_min_free_mb)
+                            min_free_mb=settings.storage_min_free_mb, video_max_size_mb=settings.video_max_upload_size_mb)
 task_repository = FileTaskRepository(data_root / "tasks")
 artifact_repository = ArtifactRepository(data_root / "artifacts")
 asset_signer = AssetSigner(settings.asset_signing_secret or settings.api_key, settings.asset_url_ttl_seconds)
@@ -76,6 +76,14 @@ _metrics_cache_lock = Lock()
 _metrics_cache_at = 0.0
 _metrics_cache_value: tuple[dict[str, int], int] | None = None
 _metrics_refresh_tasks: WeakKeyDictionary = WeakKeyDictionary()
+_media_semaphores: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def _media_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    if loop not in _media_semaphores:
+        _media_semaphores[loop] = asyncio.Semaphore(settings.media_max_concurrent_executions)
+    return _media_semaphores[loop]
 
 
 def _scan_metrics_snapshot() -> tuple[dict[str, int], int]:
@@ -306,7 +314,30 @@ async def run_parse_intent(record: TaskRecord) -> TaskResultEnvelope:
     context.metadata["artifact_dir"] = str(workspace)
     context.metadata["output_dir"] = str(workspace)
     context.metadata["excel_cancel_path"] = str(workspace.parent / ".excel-cancel")
-    result = (await pipeline.execute(context, convert_to_pdf=step.skill_name == "office.pdf_parse_pipeline")).model_dump() if step.skill_name in {"office.parse_pipeline", "office.pdf_parse_pipeline"} else (await executor.execute(step.skill_name, context)).model_dump()
+    context.metadata["task_cancel_path"] = context.metadata["excel_cancel_path"]
+    if record.media_options:
+        context.metadata.update(record.media_options.model_dump(exclude_none=True))
+    if step.skill_name in {"audio.prepare", "video.prepare"}:
+        semaphore = _media_semaphore()
+        acquired = False
+        try:
+            while not acquired:
+                if Path(context.metadata["task_cancel_path"]).exists():
+                    return TaskResultEnvelope(status="failed", file_id=record.file_id,
+                        error={"code": "task_cancelled", "message": "媒体任务已取消", "retryable": False})
+                try:
+                    await asyncio.wait_for(semaphore.acquire(), timeout=0.1)
+                    acquired = True
+                except TimeoutError:
+                    continue
+            result = (await executor.execute(step.skill_name, context)).model_dump()
+        finally:
+            if acquired:
+                semaphore.release()
+    elif step.skill_name in {"office.parse_pipeline", "office.pdf_parse_pipeline"}:
+        result = (await pipeline.execute(context, convert_to_pdf=step.skill_name == "office.pdf_parse_pipeline")).model_dump()
+    else:
+        result = (await executor.execute(step.skill_name, context)).model_dump()
     step.finished_at = now()
     step.status = "succeeded" if result["status"] == "success" else "partial" if result["status"] == "partial" else "failed"
     step.error = result.get("error")
@@ -515,6 +546,7 @@ async def capabilities() -> CapabilitiesResponse:
     return CapabilitiesResponse(
         allowed_suffixes=sorted({item.strip().lower() for item in settings.file_allowed_suffixes.split(",") if item.strip()}),
         max_upload_bytes=settings.file_max_size_mb * 1024 * 1024,
+        max_upload_bytes_by_suffix={suffix: settings.video_max_upload_size_mb * 1024 * 1024 for suffix in sorted(VIDEO_SUFFIXES)},
         max_result_bytes=settings.task_max_result_size_mb * 1024 * 1024,
         task_filters=["status", "file_type", "created_after", "created_before", "provider", "error_code", "query"],
         parse_modes=["auto", "standard", "enhanced"],
@@ -524,10 +556,20 @@ async def capabilities() -> CapabilitiesResponse:
 @app.post("/api/v1/tasks/parse", response_model=TaskSubmitResponse, status_code=202, tags=["任务"])
 async def submit_parse_task(file: UploadFile = File(...), goal: str | None = Form(default=None),
                             parse_mode: Literal["auto", "standard", "enhanced"] = Form(default="auto"),
-                            data_id: str | None = Form(default=None, max_length=128)) -> TaskSubmitResponse:
+                            data_id: str | None = Form(default=None, max_length=128),
+                            media_audio_mode: Literal["auto", "skip", "normalize"] = Form(default="auto"),
+                            media_subtitle_mode: Literal["auto", "skip", "extract"] = Form(default="auto"),
+                            audio_stream_index: int | None = Form(default=None, ge=0, le=10000),
+                            subtitle_stream_index: int | None = Form(default=None, ge=0, le=10000),
+                            subtitle_language: str | None = Form(default=None, max_length=32, pattern=r"^[A-Za-z0-9_-]*$")) -> TaskSubmitResponse:
     try:
+        options = MediaTaskOptions(media_audio_mode=media_audio_mode, media_subtitle_mode=media_subtitle_mode,
+            audio_stream_index=audio_stream_index, subtitle_stream_index=subtitle_stream_index,
+            subtitle_language=subtitle_language)
         stored = await file_store.save(file)
-        return await task_manager.submit_parse(stored.file_id, goal or None, data_id, parse_mode, stored.filename[:255], (stored.content_type or "")[:255] or None)
+        is_media = Path(stored.filename).suffix.lower() in {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".mp4", ".mov", ".mkv", ".avi", ".webm"}
+        return await task_manager.submit_parse(stored.file_id, goal or None, data_id, parse_mode, stored.filename[:255],
+            (stored.content_type or "")[:255] or None, media_options=options.model_dump(exclude_none=True) if is_media else None)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"code": "upload_rejected", "message": str(exc)}) from exc
     except TaskQueueFullError as exc:

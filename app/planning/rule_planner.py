@@ -87,7 +87,7 @@ class RuleBasedPlanner:
         if skill_name not in {"office.parse_pipeline", "office.pdf_parse_pipeline"}:
             self.registry.get(skill_name)
         if skill_name in {"audio.prepare", "video.prepare"}:
-            warnings.append("当前未配置 ASR Provider，将完成媒体预处理但不会生成语音转录文本。")
+            warnings.append("媒体按需处理音轨和已有文本字幕；尚未启用ASR或画面识别。")
         return ParsePlan(plan_id=f"plan_{uuid.uuid4().hex}", goal=goal or "自动提取文件中的可用结构化内容",
                          parse_mode=parse_mode, steps=[PlanStep(step_id="step-1", skill_name=skill_name, reason=reason)],
                          warnings=warnings)

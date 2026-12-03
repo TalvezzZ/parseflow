@@ -89,6 +89,9 @@ class MediaPrepareRequest(BaseModel):
     filename: str | None = None
     mime_type: str | None = None
     output_dir: str | None = Field(default=None, description="产物输出目录；未指定时使用临时目录")
+    media_audio_mode: Literal["auto", "skip", "normalize"] = "auto"
+    media_subtitle_mode: Literal["auto", "skip", "extract"] = "auto"
+    subtitle_language: str | None = Field(default=None, max_length=32, pattern=r"^[A-Za-z0-9_-]*$")
     audio_stream_index: int | None = Field(default=None, ge=0, description="可选的 FFprobe 音轨全局索引")
     subtitle_stream_index: int | None = Field(default=None, ge=0, description="可选的 FFprobe 字幕轨全局索引")
     provider: str | None = Field(default=None, description="可选的 Provider 覆盖")
@@ -108,6 +111,9 @@ class MediaPrepareRequest(BaseModel):
                 "output_dir": self.output_dir,
                 "audio_stream_index": self.audio_stream_index,
                 "subtitle_stream_index": self.subtitle_stream_index,
+                "media_audio_mode": self.media_audio_mode,
+                "media_subtitle_mode": self.media_subtitle_mode,
+                "subtitle_language": self.subtitle_language,
                 "timeout_seconds": self.timeout_seconds,
             },
         )

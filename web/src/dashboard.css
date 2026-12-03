@@ -1,4 +1,45 @@
 
+/* Reconstruct only extracted crop resources, with OCR text drawn above them. */
+.ocr-layout-stage canvas { position: relative; z-index: 2; background: transparent; }
+.ocr-layout-stage .ocr-crop { position: absolute; z-index: 1; display: block; min-width: 0; min-height: 0; margin: 0; padding: 0; overflow: hidden; border: 0; border-radius: 0; background: #fff; }
+.ocr-crop img { display: block; width: 100%; height: 100%; object-fit: fill; }
+.ocr-crop span { display: grid; width: 100%; height: 100%; place-items: center; color: #943d31; background: #fff3ef; font-size: 11px; overflow-wrap: anywhere; }
+.ocr-crop:focus-visible, .ocr-crop.selected { outline: 2px solid #e68722; outline-offset: -2px; }
+
+/* Media stages and source timestamps use existing workbench controls. */
+.media-upload-options { min-width: 0; margin: 12px 0 18px; padding: 12px; border: 1px solid #cfe2e9; border-radius: 9px; }
+.media-upload-options legend { padding: 0 5px; color: #172b3a; font-size: 14px; font-weight: 700; }
+.media-upload-options > p, .media-upload-options > small { color: #496773; font-size: 12px; line-height: 1.65; }
+.media-options-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.media-options-grid label { min-width: 0; margin: 0; font-size: 12px; }
+.media-options-grid input, .media-options-grid select { box-sizing: border-box; display: block; width: 100%; min-width: 0; margin-top: 5px; padding: 8px; color: #172b3a; background: #fff; border: 1px solid #cfe2e9; border-radius: 7px; font: inherit; }
+.media-options-grid input:disabled { color: #647782; background: #f1f5f7; }
+.media-language-option { grid-column: 1 / -1; }
+.media-summary { min-width: 0; padding: 10px 0; }
+.media-summary > h3, .media-timeline > h3 { color: #172b3a; font-size: 16px; }
+.media-scope, .media-capability-note, .media-timeline > p { color: #496773; font-size: 13px; line-height: 1.7; }
+.media-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 18px 0; }
+.media-summary-grid dt { color: #647782; font-size: 12px; }
+.media-summary-grid dd { margin: 5px 0 0; color: #172b3a; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.media-stages h4 { margin: 22px 0 10px; font-size: 14px; }
+.media-stages ul, .media-cues { padding: 0; list-style: none; }
+.media-stages li { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 0; border-top: 1px solid #e4edf1; font-size: 13px; }
+.media-stages li > span { color: #496773; }
+.media-stages li > p { flex-basis: 100%; margin: 0; color: #647782; overflow-wrap: anywhere; }
+.media-capability-note { padding: 10px 12px; border: 1px solid #dce7ed; border-radius: 8px; background: #f8fbfc; }
+.media-timeline-state { min-height: 32px; color: #496773; font-size: 13px; }
+.media-timeline-state [role="alert"] { color: #a23931; overflow-wrap: anywhere; }
+.media-timeline button { cursor: pointer; border: 1px solid #cfe2e9; border-radius: 7px; background: #f4fafc; color: #21647d; padding: 7px 11px; }
+.media-timeline button:hover:not(:disabled) { background: #e8f6fa; border-color: #94cbdc; }
+.media-timeline button:disabled { opacity: .5; cursor: not-allowed; }
+.media-cues li { padding: 14px 0; border-top: 1px solid #e4edf1; content-visibility: auto; contain-intrinsic-size: auto 90px; }
+.media-cue-heading { display: flex; flex-wrap: wrap; gap: 6px 14px; color: #496773; font-size: 12px; }
+.media-cue-time { font-variant-numeric: tabular-nums; }
+.media-cue-source { color: #647782; }
+.media-cues li > p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; line-height: 1.75; color: #172b3a; }
+.media-upload-options input:focus-visible, .media-upload-options select:focus-visible, .media-timeline button:focus-visible { outline: 3px solid #70c9e2; outline-offset: 2px; }
+@media (max-width: 600px) { .media-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .media-options-grid { grid-template-columns: minmax(0, 1fr); } }
+
 /* File-backed results retain the workbench's existing palette and spacing. */
 .result-storage-note { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding: 12px 14px; margin: 14px 0; border: 1px solid #dce7ed; border-radius: 9px; background: #f8fbfc; color: #415e6b; font-size: 13px; }
 .result-storage-note p { flex: 1 1 220px; margin: 0; }

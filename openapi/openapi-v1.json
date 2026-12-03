@@ -3,7 +3,7 @@
   "info": {
     "title": "Parse Agent",
     "description": "基于 LangChain 和 Skill 的文档解析 Agent",
-    "version": "1.6.1"
+    "version": "1.7.0"
   },
   "paths": {
     "/api/v1/tasks/{task_id}/result": {
@@ -200,6 +200,86 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{task_id}/timeline": {
+      "get": {
+        "tags": [
+          "解析结果"
+        ],
+        "summary": "Get Timeline",
+        "operationId": "get_timeline_api_v1_tasks__task_id__timeline_get",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "after_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "default": 0,
+              "title": "After Ms"
+            }
+          },
+          {
+            "name": "after_index",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": -1,
+              "default": -1,
+              "title": "After Index"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Timeline Api V1 Tasks  Task Id  Timeline Get"
+                }
               }
             }
           },
@@ -1060,55 +1140,6 @@
         }
       }
     },
-    "/api/v1/metrics": {
-      "get": {
-        "tags": [
-          "系统"
-        ],
-        "summary": "Metrics",
-        "operationId": "metrics_api_v1_metrics_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Metrics Api V1 Metrics Get"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/skills": {
-      "get": {
-        "tags": [
-          "Skill"
-        ],
-        "summary": "List Skills",
-        "operationId": "list_skills_api_v1_skills_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array",
-                  "title": "Response List Skills Api V1 Skills Get"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/tasks/{task_id}/assets/{asset_id}": {
       "get": {
         "tags": [
@@ -1180,6 +1211,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/metrics": {
+      "get": {
+        "tags": [
+          "系统"
+        ],
+        "summary": "Metrics",
+        "operationId": "metrics_api_v1_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Metrics Api V1 Metrics Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills": {
+      "get": {
+        "tags": [
+          "Skill"
+        ],
+        "summary": "List Skills",
+        "operationId": "list_skills_api_v1_skills_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Skills Api V1 Skills Get"
                 }
               }
             }
@@ -1305,6 +1385,65 @@
               }
             ],
             "title": "Data Id"
+          },
+          "media_audio_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "skip",
+              "normalize"
+            ],
+            "title": "Media Audio Mode",
+            "default": "auto"
+          },
+          "media_subtitle_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "skip",
+              "extract"
+            ],
+            "title": "Media Subtitle Mode",
+            "default": "auto"
+          },
+          "audio_stream_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Stream Index"
+          },
+          "subtitle_stream_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle Stream Index"
+          },
+          "subtitle_language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[A-Za-z0-9_-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle Language"
           }
         },
         "type": "object",
@@ -1339,6 +1478,13 @@
           "max_upload_bytes": {
             "type": "integer",
             "title": "Max Upload Bytes"
+          },
+          "max_upload_bytes_by_suffix": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Max Upload Bytes By Suffix"
           },
           "max_result_bytes": {
             "type": "integer",
@@ -1385,6 +1531,72 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "MediaTaskOptions": {
+        "properties": {
+          "media_audio_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "skip",
+              "normalize"
+            ],
+            "title": "Media Audio Mode",
+            "default": "auto"
+          },
+          "media_subtitle_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "skip",
+              "extract"
+            ],
+            "title": "Media Subtitle Mode",
+            "default": "auto"
+          },
+          "audio_stream_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Stream Index"
+          },
+          "subtitle_stream_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle Stream Index"
+          },
+          "subtitle_language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[A-Za-z0-9_-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle Language"
+          }
+        },
+        "type": "object",
+        "title": "MediaTaskOptions",
+        "description": "Only approved media options; no arbitrary commands or filesystem paths."
       },
       "StoredFilePublic": {
         "properties": {
@@ -1628,6 +1840,16 @@
             ],
             "title": "Parse Mode",
             "default": "auto"
+          },
+          "media_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MediaTaskOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "data_id": {
             "anyOf": [

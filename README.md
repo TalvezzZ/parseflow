@@ -6,16 +6,7 @@
 
 ParseFlow accepts a single file, automatically selects an appropriate parsing workflow, and presents text, tables, Markdown, structured JSON, and generated artifacts in a web workbench. The backend is built with FastAPI and pluggable Skills; the frontend is a React/Vite application.
 
-The working version is **1.6.1**, a PATCH release that extracts result representation
-generation into a render layer. No output format, endpoint, default provider or result
-field semantics changed; markdown and plain-text output is byte-identical to 1.6.0 for
-every migrated provider (PyMuPDF, PaddleOCR, PPT, Excel), verified by regression tests.
-The 1.6.0 unified result-file storage is unchanged. See the
-[render layer plan](docs/plan-1.6.1.md) and [version policy](docs/versioning.md).
-
-Validation for 1.6.1 (on the release commit): backend 357 passed / 1 skipped,
-frontend 39 passed, production build passed. Image publication and production
-deployment were not performed.
+Version **1.7.0** adds embedded text subtitle extraction, a playback-relative timeline, and image-region extraction for scanned PDFs and standalone images. See the [release plan](docs/plan-1.7.0.md).
 
 ## Highlights
 
@@ -131,7 +122,7 @@ uv sync --group ocr
 
 When ParseFlow first processes a scanned or image-based PDF, or a standalone supported image, the `pdf.ocr.paddle` or `image.ocr.paddle` provider automatically initializes PaddleOCR and downloads its required OCR model files into PaddleOCR's local cache (normally `~/.paddlex/official_models`). Later requests reuse that local cache and do not require a cloud OCR service.
 
-The current working tree also enables image-region extraction in OCR routes using the standalone `LayoutDetection` module with `PP-DocLayout-M` (model file about 22.6 MB; runtime memory is larger). It does **not** initialize the full PP-StructureV3 pipeline: no formula, table-structure, chart-to-data, or image-caption model is loaded. Formula regions remain ordinary OCR text boxes; mathematical fidelity/LaTeX is not promised.
+Version 1.7.0 supports image-region extraction in OCR routes using the standalone `LayoutDetection` module with `PP-DocLayout-M` (model file about 22.6 MB; runtime memory is larger). It does **not** initialize the full PP-StructureV3 pipeline: no formula, table-structure, chart-to-data, or image-caption model is loaded. Formula regions remain ordinary OCR text boxes; mathematical fidelity/LaTeX is not promised.
 
 `OCR_LAYOUT_IMAGES_ENABLED=true` controls this stage. `OCR_LAYOUT_THRESHOLD=0.5` selects valid detections; **there is no crop-count limit**. `OCR_LAYOUT_MAX_IMAGES` is no longer used, including old environment overrides. Every qualifying nonduplicate detected image is cropped; neither candidate-box nor prediction-item counts silently truncate the detector output. `OCR_LAYOUT_MAX_TOTAL_SIZE_MB=50` remains a separate byte budget: disk/write/byte failures produce warnings and partial status rather than a false complete result. Task previews/artifact pagination do not limit the saved full image set. Detected illustration/photo/chart regions become image files with page-pixel boxes and source `layout_crop`. A chart crop is an image, not reconstructed chart data. Pages with image crops but no text can produce valid results. Detection failures preserve usable text with a warning/partial status; setting the flag to false restores text-only OCR. First use may download the layout model into the Paddle cache. The native PyMuPDF image path remains separate.
 
@@ -346,7 +337,7 @@ The active roadmap and detailed release plans are maintained in:
 
 - [`docs/roadmap.md`](docs/roadmap.md) — current baseline, confirmed architecture decisions, and release sequence;
 - [`docs/plan-1.6.1.md`](docs/plan-1.6.1.md) — render layer extraction (implemented and released);
-- [`docs/plan-1.7.0.md`](docs/plan-1.7.0.md) — rich-format export and optional parsing engine (proposed);
+- [`docs/plan-1.8.0.md`](docs/plan-1.8.0.md) — rich-format export and optional parsing engine (proposed);
 - [`docs/plan-1.6.0.md`](docs/plan-1.6.0.md) — unified file results and full Excel coordinates (released);
 - [`docs/versioning.md`](docs/versioning.md) — how version numbers are decided;
 - [`CHANGELOG.md`](CHANGELOG.md) — unreleased changes and compatibility notes;

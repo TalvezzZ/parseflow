@@ -14,6 +14,26 @@ type ResultManifest = { schema_version: number; document_type: string; units: Re
 type ResultRecords = { unit_id: string; records: unknown[]; next_offset: number | null }
 function storedSpreadsheet(table: Json) { return table.data_ref === 'workbook.sqlite' || table.data_ref === 'workbook/manifest.json' }
 type TaskResult = { result_ref?: ResultRef; status: 'succeeded' | 'partial' | 'failed'; document?: Json; artifacts: Artifact[]; steps: Json[]; conversion?: Json; warnings: string[]; metrics: Json; quality?: Json; provenance?: Json; error?: Json }
+export type MediaOptions = { audioMode: 'auto' | 'skip' | 'normalize'; subtitleMode: 'auto' | 'skip' | 'extract'; audioIndex: string; subtitleIndex: string; subtitleLanguage: string }
+const defaultMediaOptions: MediaOptions = { audioMode: 'auto', subtitleMode: 'auto', audioIndex: '', subtitleIndex: '', subtitleLanguage: '' }
+export function mediaKind(filename: string): 'audio' | 'video' | null { const suffix = filename.split('.').pop()?.toLowerCase() || ''; return ['mp4', 'mov', 'mkv', 'avi', 'webm'].includes(suffix) ? 'video' : ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'].includes(suffix) ? 'audio' : null }
+export function appendMediaOptions(form: FormData, filename: string, options: MediaOptions) {
+  if (!mediaKind(filename)) return
+  form.append('media_audio_mode', options.audioMode); form.append('media_subtitle_mode', options.subtitleMode)
+  for (const [key, value] of [['audio_stream_index', options.audioMode === 'skip' ? '' : options.audioIndex], ['subtitle_stream_index', options.subtitleMode === 'skip' ? '' : options.subtitleIndex]]) {
+    if (!value.trim()) continue
+    const index = Number(value)
+    if (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(index) || index < 0) throw new Error('音轨和字幕轨编号必须为非负整数')
+    form.append(key, String(index))
+  }
+  const language = options.subtitleMode === 'skip' ? '' : options.subtitleLanguage.trim()
+  if (language.length > 32) throw new Error('字幕语言最多填写 32 个字符')
+  if (language) form.append('subtitle_language', language)
+}
+type MediaCursor = { after_ms: number; after_index: number }
+type MediaSegment = { start_ms: number; end_ms: number; text: string; source: string; stream_index?: number; cue_index: number }
+type MediaTimelinePage = { segments: MediaSegment[]; next_cursor: MediaCursor | null }
+function mediaOf(document?: Json): Json | undefined { const value = (document?.metadata as Json | undefined)?.media; return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : undefined }
 export type ParseMode = 'auto' | 'standard' | 'enhanced'
 const parseModeOptions: { value: ParseMode; label: string; hint: string; glyph: string }[] = [
   { value: 'auto', label: '智能默认', hint: '自动选择最佳路径', glyph: '⌁' },
@@ -23,7 +43,7 @@ const parseModeOptions: { value: ParseMode; label: string; hint: string; glyph: 
 type Task = { task_id: string; file_id: string; filename?: string; content_type?: string; status: TaskStatus; data_id?: string; goal?: string; parse_mode?: ParseMode; retry_of?: string; created_at: string; updated_at?: string; started_at?: string; finished_at?: string; duration_ms?: number; error?: Json; plan?: Json; result?: TaskResult; warnings?: string[] }
 type TaskEvent = { sequence: number; type: string; at: string; step?: string; message?: string; details: Json }
 type SubmittedTask = { task_id: string; file_id: string; status: 'queued'; created_at: string }
-type Capabilities = { allowed_suffixes: string[]; max_upload_bytes: number; max_result_bytes: number; task_filters: string[]; parse_modes?: ParseMode[] }
+type Capabilities = { allowed_suffixes: string[]; max_upload_bytes: number; max_upload_bytes_by_suffix?: Record<string, number>; max_result_bytes: number; task_filters: string[]; parse_modes?: ParseMode[] }
 type SpreadsheetCell = { coordinate: string; row: number; column: number; value: unknown; formula?: string | null }
 type SpreadsheetRow = { row: number; cells: SpreadsheetCell[] }
 type SpreadsheetPage = { sheet_id: number; sheet_name: string; rows: SpreadsheetRow[]; next_after_row: number | null; preview_truncated?: boolean }
@@ -100,10 +120,11 @@ export function App() {
   const [file, setFile] = useState<File | null>(null)
   const [goal, setGoal] = useState('')
   const [parseMode, setParseMode] = useState<ParseMode>('auto')
+  const [mediaOptions, setMediaOptions] = useState<MediaOptions>(defaultMediaOptions)
   const [parseMenuOpen, setParseMenuOpen] = useState(false)
   const [task, setTask] = useState<Task | null>(null)
   const [recent, setRecent] = useState<Task[]>([])
-  const [activeTab, setActiveTab] = useState<'overview' | 'text' | 'tables' | 'markdown' | 'ocr' | 'html' | 'json' | 'artifacts' | 'details'>('overview')
+  const [activeTab, setActiveTab] = useState<'overview' | 'text' | 'tables' | 'markdown' | 'ocr' | 'html' | 'json' | 'artifacts' | 'details' | 'timeline'>('overview')
   const [error, setError] = useState('')
   const [events, setEvents] = useState<TaskEvent[]>([])
   const [submitting, setSubmitting] = useState(false)
@@ -169,13 +190,14 @@ export function App() {
   const deleteTask = async () => { if (!task) return; if (!window.confirm(`确定删除任务「${taskFilename(task)}」？此操作不可撤销。`)) return; try { await api<void>(`/api/v1/tasks/${task.task_id}`, { method: 'DELETE' }); setTask(null); setEvents([]); window.history.pushState({}, '', filterUrl(filters)); setRecent((items) => items.filter((item) => item.task_id !== task.task_id)) } catch (err) { setError(errorMessage(err)) } }
 
   const document = useMemo(() => documentOf(task), [task])
-  const choose = (candidate?: File) => { if (!candidate) return; const suffix = `.${candidate.name.split('.').pop()?.toLowerCase()}`; if (capabilities && (!capabilities.allowed_suffixes.includes(suffix) || candidate.size > capabilities.max_upload_bytes)) { setError(candidate.size > capabilities.max_upload_bytes ? `文件超过 ${fileSize(capabilities.max_upload_bytes)} 上限` : `不支持 ${suffix} 文件`); return } setFile(candidate); setError('') }
+  const choose = (candidate?: File) => { if (!candidate) return; const suffix = `.${candidate.name.split('.').pop()?.toLowerCase()}`; const maxBytes = capabilities?.max_upload_bytes_by_suffix?.[suffix] ?? capabilities?.max_upload_bytes; if (capabilities && (!capabilities.allowed_suffixes.includes(suffix) || candidate.size > maxBytes!)) { setError(candidate.size > maxBytes! ? `文件超过 ${fileSize(maxBytes!)} 上限` : `不支持 ${suffix} 文件`); return } setFile(candidate); setMediaOptions(defaultMediaOptions); setError('') }
   const clearFile = () => { setFile(null); if (inputRef.current) inputRef.current.value = '' }
   const submit = async (event: FormEvent) => {
     event.preventDefault(); if (!file) return setError('请先选择一个文件')
     setSubmitting(true); setUploadProgress(0); setError('')
     try {
       const form = new FormData(); form.append('file', file); form.append('parse_mode', parseMode); if (goal.trim()) form.append('goal', goal.trim())
+      appendMediaOptions(form, file.name, mediaOptions)
       const created = await upload(form, setUploadProgress, (xhr) => { uploadRef.current = xhr })
       const createdTask = await api<Task>(`/api/v1/tasks/${created.task_id}`)
       openTask(createdTask); setRecent((items) => [createdTask, ...items.filter((item) => item.task_id !== createdTask.task_id)])
@@ -199,11 +221,11 @@ export function App() {
       <aside className="upload-panel"><h2>开始解析</h2><form onSubmit={submit}>
         <div className="dropzone" role="button" tabIndex={0} aria-label="选择要解析的文件" onDrop={onDrop} onDragOver={(event) => event.preventDefault()} onClick={openFilePicker} onKeyDown={onDropzoneKeyDown}>
           <input ref={inputRef} type="file" onChange={(event: ChangeEvent<HTMLInputElement>) => choose(event.target.files?.[0])} hidden />
-          <span className="upload-icon">↑</span><strong>{file ? file.name : '拖拽文件到这里'}</strong><small>{file ? `${file.type || '未知类型'} · ${fileSize(file.size)}` : capabilities ? `PDF · Office · 图片 · 文本 · 音视频等 ${capabilities.allowed_suffixes.length} 种格式` : '正在读取服务端上传能力…'}</small>{!file && <em className="dropzone-browse">点击浏览文件 <i>·</i> 最大 {capabilities ? fileSize(capabilities.max_upload_bytes) : '—'}</em>}
+          <span className="upload-icon">↑</span><strong>{file ? file.name : '拖拽文件到这里'}</strong><small>{file ? `${file.type || '未知类型'} · ${fileSize(file.size)}` : capabilities ? `PDF · Office · 图片 · 文本 · 音视频等 ${capabilities.allowed_suffixes.length} 种格式` : '正在读取服务端上传能力…'}</small>{!file && <em className="dropzone-browse">点击浏览文件 <i>·</i> 最大 {capabilities ? fileSize(capabilities.max_upload_bytes) : '—'}{capabilities?.max_upload_bytes_by_suffix?.['.mp4'] && capabilities.max_upload_bytes_by_suffix['.mp4'] !== capabilities.max_upload_bytes ? `，视频 ${fileSize(capabilities.max_upload_bytes_by_suffix['.mp4'])}` : ''}</em>}
         </div>
         {file && <div className="selected-file"><span><strong>已选择文件</strong><small>{file.name}</small></span><button type="button" onClick={clearFile} aria-label="移除已选择的文件">移除</button></div>}
         <ParseModeSelector value={parseMode} onChange={setParseMode} open={parseMenuOpen} setOpen={setParseMenuOpen} enhancedAvailable={capabilities?.parse_modes ? capabilities.parse_modes.includes('enhanced') : true} />
-        <details className="upload-options"><summary>更多设置与支持格式</summary><SupportedFormats /><label>解析目标 <span>可选</span><textarea value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="例如：提取表格并输出 Markdown" rows={3} /></label></details>
+        <details className="upload-options"><summary>更多设置与支持格式</summary>{file && mediaKind(file.name) && <MediaUploadOptions kind={mediaKind(file.name)!} value={mediaOptions} onChange={setMediaOptions} />}<SupportedFormats /><label>解析目标 <span>可选</span><textarea value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="例如：提取表格并输出 Markdown" rows={3} /></label></details>
         {error && <p className="error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
         {submitting && <div className="upload-progress" role="status" aria-live="polite"><progress max="100" value={uploadProgress} /><span>上传 {uploadProgress}%</span><button type="button" onClick={() => uploadRef.current?.abort()}>取消上传</button></div>}
         <button className="primary" disabled={submitting}>{submitting ? '正在创建任务…' : '开始智能解析'} <span>→</span></button>
@@ -267,6 +289,17 @@ export function ParseModeSelector({ value, onChange, open, setOpen, enhancedAvai
   </section>
 }
 
+export function MediaUploadOptions({ kind, value, onChange }: { kind: 'audio' | 'video'; value: MediaOptions; onChange: (value: MediaOptions) => void }) {
+  const update = <K extends keyof MediaOptions>(key: K, next: MediaOptions[K]) => onChange({ ...value, [key]: next })
+  return <fieldset className="media-upload-options"><legend>{kind === 'video' ? '视频处理设置' : '音频处理设置'}</legend><p id="media-options-description">{kind === 'video' ? '默认提取已有文本字幕，不生成音频文件。' : '默认生成标准音频文件。'}当前不执行语音转写（ASR）、抽帧或画面识别。</p><div className="media-options-grid">
+    <label>音轨处理<select name="media_audio_mode" value={value.audioMode} onChange={(event) => update('audioMode', event.target.value as MediaOptions['audioMode'])} aria-describedby="media-options-description"><option value="auto">自动（{kind === 'video' ? '不生成音频' : '生成标准音频'}）</option><option value="skip">跳过音轨处理</option><option value="normalize">生成标准音频</option></select></label>
+    <label>字幕处理<select name="media_subtitle_mode" value={value.subtitleMode} onChange={(event) => update('subtitleMode', event.target.value as MediaOptions['subtitleMode'])}><option value="auto">自动提取可用文本字幕</option><option value="skip">跳过字幕处理</option><option value="extract">提取指定或可用字幕</option></select></label>
+    <label>音轨编号 <span>可选</span><input name="audio_stream_index" type="number" min="0" step="1" inputMode="numeric" autoComplete="off" disabled={value.audioMode === 'skip'} value={value.audioIndex} onChange={(event) => update('audioIndex', event.target.value)} placeholder="例如：0…" /></label>
+    <label>字幕轨编号 <span>可选</span><input name="subtitle_stream_index" type="number" min="0" step="1" inputMode="numeric" autoComplete="off" disabled={value.subtitleMode === 'skip'} value={value.subtitleIndex} onChange={(event) => update('subtitleIndex', event.target.value)} placeholder="例如：2…" /></label>
+    <label className="media-language-option">字幕语言 <span>可选</span><input name="subtitle_language" maxLength={32} autoComplete="off" spellCheck={false} disabled={value.subtitleMode === 'skip'} value={value.subtitleLanguage} onChange={(event) => update('subtitleLanguage', event.target.value)} placeholder="例如：zh、zho、en…" /></label>
+  </div><small>编号使用媒体轨道索引，从 0 开始；留空由系统选择。字幕语言填写轨道语言标记。</small></fieldset>
+}
+
 function SupportedFormats() {
   const formats = [
     ['文档', 'PDF · DOC · DOCX · RTF'],
@@ -292,6 +325,7 @@ export function TaskView({ task, headingRef, events, document, fileId, plans, ta
   const artifactCount = task.result?.result_ref?.artifact_count ?? artifacts.length
   const tabs = [
     ['overview', '概览'],
+    ...(mediaOf(document)?.subtitle_available === true ? [['timeline', '字幕时间轴']] : []),
     ...(representations.plain_text ? [['text', '正文']] : []),
     ...(tables.length ? [['tables', `表格 ${tables.length}`]] : []),
     ...(representations.markdown ? [['markdown', 'Markdown']] : []),
@@ -368,6 +402,8 @@ function ResultTab({ tab, task, document, fileId: _fileId, tables, representatio
  const markdown = tab === 'markdown' ? String(representations.markdown || '当前结果没有可用的 Markdown 表示。') : ''
  const details = tab === 'details' ? JSON.stringify({ plan: task.plan, error: task.error, warnings: task.warnings, result: task.result }, null, 2) : ''
  const structured = tab === 'json' ? JSON.stringify(document || task, null, 2) : ''
+ if (tab === 'timeline') return <MediaTimeline key={task.task_id} taskId={task.task_id} />
+ if (tab === 'overview' && mediaOf(document)) return <MediaSummary media={mediaOf(document)!} />
  if (tab === 'overview') { const quality = task.result?.quality || {}; const provenance = task.result?.provenance || {}; const providers = Array.isArray(provenance.provider_chain) ? provenance.provider_chain.join(' → ') : '未知'; return <div className="overview"><Stat label="文档类型" value={String(document?.document_type || '等待结果')} /><Stat label="输入分类" value={String(quality.input_classification || '未知')} /><Stat label="表格" value={String(quality.tables ?? tables.length)} /><Stat label="图片" value={String(quality.images ?? ((document?.images as Json[] | undefined)?.length || 0))} /><Stat label="Provider 链路" value={providers} /><Stat label="截断" value={quality.truncated ? '是' : '否'} /><section><h3>解析摘要</h3><p>{plainText.slice(0, 600)}</p></section></div> }
  if (tab === 'text') return <>{previewHint}<CopyButton text={plainText} /><pre className="text-preview">{plainText}</pre></>
  if (tab === 'markdown') return <>{previewHint}<CopyButton text={markdown} /><pre className="text-preview markdown">{markdown}</pre></>
@@ -378,6 +414,49 @@ function ResultTab({ tab, task, document, fileId: _fileId, tables, representatio
  if (tab === 'details') return <JsonView text={details} label="执行详情" />
  return <>{task.result?.result_ref && <ResultUnits key={task.task_id} manifestUrl={task.result.result_ref.manifest_url} taskId={task.task_id} />}<JsonView text={structured} label={task.result?.result_ref ? '结构化 JSON 预览' : '结构化 JSON'} /></>
 }
+export function mediaTimestamp(milliseconds: number): string {
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return '—'
+  const value = Math.floor(milliseconds)
+  const hours = Math.floor(value / 3600000)
+  const minutes = Math.floor(value / 60000) % 60
+  const seconds = Math.floor(value / 1000) % 60
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(value % 1000).padStart(3, '0')}`
+}
+export function MediaSummary({ media }: { media: Json }) {
+  const scopes: Record<string, string> = { metadata_only: '仅媒体信息', subtitles: '已有文本字幕', audio_preparation: '音轨预处理', subtitles_and_audio: '已有文本字幕与音轨预处理' }
+  const names: Record<string, string> = { probe: '媒体探测', subtitles: '字幕提取', subtitle: '字幕提取', audio: '音轨处理', audio_normalization: '音轨标准化', normalize: '音轨标准化' }
+  const states: Record<string, string> = { success: '已完成', succeeded: '已完成', failed: '失败', skipped: '已跳过', partial: '部分完成', unavailable: '不可用', not_requested: '未请求' }
+  const reasons: Record<string, string> = { not_requested: '按本次设置跳过', no_text_subtitle: '没有可用的文本字幕', requested_subtitle_unavailable: '指定的字幕轨不可用', bitmap_subtitle_unsupported: '图片字幕暂不支持文本提取', no_audio_stream: '没有可用音轨', media_output_limit: '输出达到资源预算上限', media_processing_timeout: '处理超过时间预算', provider_unavailable: '处理工具不可用', media_subtitle_empty: '字幕轨没有可提取内容', media_subtitle_limit: '字幕达到提取预算上限' }
+  const stages = Array.isArray(media.stages) ? media.stages.filter((item): item is Json => Boolean(item) && typeof item === 'object') : []
+  const videos = Array.isArray(media.video_streams) ? media.video_streams.filter((item): item is Json => Boolean(item) && typeof item === 'object') : []
+  const firstVideo = videos.find((stream) => Number(stream.width) > 0 && Number(stream.height) > 0)
+  const audioCount = Array.isArray(media.audio_streams) ? media.audio_streams.length : 0
+  const subtitleCount = Array.isArray(media.subtitle_streams) ? media.subtitle_streams.length : 0
+  return <section className="media-summary" aria-labelledby="media-summary-title"><h3 id="media-summary-title">{media.media_type === 'audio' ? '音频处理概览' : '视频处理概览'}</h3><p className="media-scope">本次结果范围：<strong>{scopes[String(media.content_scope)] || '媒体预处理信息'}</strong></p><dl className="media-summary-grid"><div><dt>媒体时长</dt><dd>{typeof media.duration_ms === 'number' ? formatDuration(media.duration_ms) : '未知'}</dd></div><div><dt>容器格式</dt><dd>{String(media.format || '未知')}</dd></div>{media.media_type !== 'audio' && <div><dt>画面尺寸</dt><dd>{firstVideo ? `${firstVideo.width} × ${firstVideo.height}` : '未知'}</dd></div>}<div><dt>音轨</dt><dd>{audioCount} 条{typeof media.selected_audio_stream_index === 'number' ? `，选中索引 ${media.selected_audio_stream_index}` : ''}</dd></div><div><dt>字幕轨</dt><dd>{subtitleCount} 条{typeof media.selected_subtitle_stream_index === 'number' ? `，选中索引 ${media.selected_subtitle_stream_index}` : ''}</dd></div><div><dt>已提取字幕</dt><dd>{new Intl.NumberFormat('zh-CN').format(Number(media.subtitle_count ?? media.subtitle_cue_count) || 0)} 条</dd></div></dl>{stages.length > 0 && <section className="media-stages" aria-label="媒体处理阶段"><h4>各阶段结果</h4><ul>{stages.map((stage, index) => <li key={`${stage.name}-${index}`}><strong>{names[String(stage.name)] || String(stage.name)}</strong><span>{states[String(stage.status)] || String(stage.status)}</span>{Boolean(stage.reason) && <p>{reasons[String(stage.reason)] || String(stage.reason)}</p>}</li>)}</ul></section>}<p className="media-capability-note">未执行语音转写（ASR）、抽帧或画面识别。已有字幕不代表完整语音或画面内容。</p></section>
+}
+export function MediaTimeline({ taskId }: { taskId: string }) {
+  const [cursors, setCursors] = useState<MediaCursor[]>([{ after_ms: 0, after_index: -1 }])
+  const [index, setIndex] = useState(0)
+  const [page, setPage] = useState<MediaTimelinePage | null>(null)
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const cursor = cursors[index]
+  useEffect(() => {
+    const controller = new AbortController()
+    setPage(null); setError('')
+    const query = new URLSearchParams({ after_ms: String(cursor.after_ms), after_index: String(cursor.after_index), limit: '100' })
+    api<MediaTimelinePage>(`/api/v1/tasks/${encodeURIComponent(taskId)}/timeline?${query}`, { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setPage(result) })
+      .catch((reason) => { if (!controller.signal.aborted) setError(errorMessage(reason)) })
+    return () => controller.abort()
+  }, [taskId, cursor.after_ms, cursor.after_index, retry])
+  const next = page?.next_cursor
+  const advances = next != null && (next.after_ms > cursor.after_ms || (next.after_ms === cursor.after_ms && next.after_index > cursor.after_index))
+  const nextPage = () => { if (!next || !advances) return; setCursors((current) => [...current.slice(0, index + 1), next]); setIndex((current) => current + 1) }
+  const sources: Record<string, string> = { embedded_subtitle: '内嵌字幕', asr: '语音转写', ocr: '画面文字' }
+  return <section className="media-timeline" aria-labelledby="media-timeline-title"><h3 id="media-timeline-title">字幕时间轴</h3><p>按原视频时间展示已提取字幕，保留字幕来源；未执行 ASR 或画面识别。</p><div className="media-timeline-state" aria-live="polite">{error ? <><span role="alert">字幕读取失败：{error}</span><button type="button" onClick={() => setRetry((value) => value + 1)}>重试字幕</button></> : !page ? '正在读取字幕…' : !page.segments.length ? '当前没有可显示的文本字幕。' : `第 ${index + 1} 页，显示 ${page.segments.length} 条字幕`}</div>{page && page.segments.length > 0 && <ol className="media-cues">{page.segments.map((segment, position) => <li key={`${segment.start_ms}-${segment.cue_index}-${position}`}><div className="media-cue-heading"><span className="media-cue-time">{mediaTimestamp(segment.start_ms)}–{mediaTimestamp(segment.end_ms)}</span><span className="media-cue-source">{sources[segment.source] || '字幕'}{typeof segment.stream_index === 'number' ? ` · 轨道 ${segment.stream_index}` : ''}</span></div><p>{segment.text}</p></li>)}</ol>}<nav className="table-pagination" aria-label="字幕时间轴分页"><button type="button" disabled={index === 0 || (!page && !error)} onClick={() => setIndex((value) => value - 1)}>上一页</button><span>第 {index + 1} 页</span><button type="button" disabled={!page || Boolean(error) || !advances} onClick={nextPage}>下一页</button></nav></section>
+}
+
 function ResultAccess({ task, document }: { task: Task; document?: Json }) {
   const reference = task.result?.result_ref
   const storage = (document?.metadata as Json | undefined)?.result_storage as Json | undefined
@@ -426,6 +505,36 @@ export function ocrBlocks(value: unknown): Json[] { return Array.isArray(value) 
  * Build proofing pages from an OCR result. Scanned PDFs carry per-page dimensions
  * and a preview artifact; standalone images carry them on the document itself.
  */
+function ocrImageKey(block: Json) {
+  const metadata = (block.metadata as Json | undefined) || {}
+  return `${metadata.relative_path || metadata.filename || ''}:${JSON.stringify(block.bbox)}`
+}
+function mergeOcrImages(blocks: Json[], document: Json | undefined, pageNumber: number): Json[] {
+  const merged = [...blocks]
+  const known = new Set(blocks.filter((block) => block.kind === 'image').map(ocrImageKey))
+  for (const image of (Array.isArray(document?.images) ? document.images as Json[] : [])) {
+    const occurrences = Array.isArray(image.occurrences) ? image.occurrences as Json[] : [image]
+    for (const occurrence of occurrences) {
+      if (Number(occurrence.page_number || image.page_number || 1) !== pageNumber) continue
+      const block = { kind: 'image', bbox: occurrence.bbox || image.bbox, metadata: image }
+      if (!ocrBlocks([block]).length || known.has(ocrImageKey(block))) continue
+      merged.push(block); known.add(ocrImageKey(block))
+    }
+  }
+  return merged
+}
+export function ocrCropUrl(block: Json, taskId: string, document?: Json, artifacts: Artifact[] = []): string {
+  const metadata = (block.metadata as Json | undefined) || {}
+  const relative = metadata.relative_path
+  if (typeof relative === 'string' && relative.startsWith('images/') && !relative.includes('\\') && relative.split('/').every((part) => part && part !== '.' && part !== '..') && (document?.metadata as Json | undefined)?.result_storage) {
+    return `/api/v1/tasks/${encodeURIComponent(taskId)}/result/files/${relative.split('/').map(encodeURIComponent).join('/')}`
+  }
+  const artifact = artifacts.find((item) => item.filename === metadata.filename)
+  const url = artifact?.download_url
+  if (typeof url === 'string' && /^\/api\/v1\/tasks\/[^/]+\/artifacts\/[^/?#]+$/.test(url)) return url
+  if (artifact?.artifact_id) return `/api/v1/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifact.artifact_id)}`
+  return ''
+}
 export function ocrPages(document?: Json, artifacts: Artifact[] = []): OcrPage[] {
   const source = document?.source_file as Json | undefined
   const sourceFileId = source?.file_id ? String(source.file_id) : ''
@@ -435,12 +544,12 @@ export function ocrPages(document?: Json, artifacts: Artifact[] = []): OcrPage[]
   const rawPages = Array.isArray(document?.pages) ? document?.pages as Json[] : []
   const pages = rawPages.map((page, index) => {
     const preview = page.preview as Json | undefined
-    return { pageNumber: Number(page.page_number || index + 1), blocks: ocrBlocks(page.blocks),
+    return { pageNumber: Number(page.page_number || index + 1), blocks: mergeOcrImages(ocrBlocks(page.blocks), document, Number(page.page_number || index + 1)),
              width: Number(page.width || metadata.width || 0), height: Number(page.height || metadata.height || 0),
              imageUrl: artifactUrl(preview?.filename) || directUrl }
   }).filter((page) => page.blocks.length)
   if (pages.length) return pages
-  const fallback = ocrBlocks(document?.blocks)
+  const fallback = mergeOcrImages(ocrBlocks(document?.blocks), document, 1)
   return fallback.length ? [{ pageNumber: 1, blocks: fallback, width: Number(metadata.width || 0), height: Number(metadata.height || 0), imageUrl: directUrl }] : []
 }
 function hasOcrOverlay(document?: Json, artifacts: Artifact[] = []) { return ocrPages(document, artifacts).length > 0 }
@@ -462,16 +571,25 @@ export function OcrProofing({ document, taskId, artifacts = [] }: { document?: J
  const rect = (bbox: unknown) => { const values = (bbox as unknown[]).map(Number); const xs = values.filter((_, index) => index % 2 === 0); const ys = values.filter((_, index) => index % 2 === 1); const left = Math.min(...xs); const top = Math.min(...ys); const boxHeight = Math.max(...ys) - top; return { left: `${left / width * 100}%`, top: `${top / height * 100}%`, width: `${(Math.max(...xs) - left) / width * 100}%`, height: `${boxHeight / height * 100}%`, '--ocr-font-ratio': `${Math.max(0.55, Math.min(0.94, boxHeight / 42))}` } as CSSProperties }
  const selectBlock = (index: number) => setSelected(index)
  const changePage = (index: number) => { setPageIndex(index); setSelected(null) }
- return <section className="ocr-proofing"><header><div><p>OCR PROOFING</p><h3>版面识别校对</h3><span>{blocks.length} 个文本块 · 左侧原图与右侧重建版面共用同一组 OCR 坐标</span></div><button type="button" onClick={() => setVisible((value) => !value)}>{visible ? '隐藏标注' : '显示标注'}</button></header>
+ return <section className="ocr-proofing"><header><div><p>OCR PROOFING</p><h3>版面识别校对</h3><span>{blocks.filter((block) => block.kind !== 'image').length} 个文本块、{blocks.filter((block) => block.kind === 'image').length} 个图片块 · 左右版面共用页面坐标</span></div><button type="button" onClick={() => setVisible((value) => !value)}>{visible ? '隐藏标注' : '显示标注'}</button></header>
   {pages.length > 1 && <nav className="ocr-pager" aria-label="OCR 页面切换">{pages.map((item, index) => <button type="button" key={item.pageNumber} className={index === current ? 'active' : ''} aria-current={index === current ? 'page' : undefined} onClick={() => changePage(index)}>第 {item.pageNumber} 页</button>)}</nav>}
-  <div className="ocr-comparison"><section className="ocr-pane"><div className="ocr-pane-heading"><strong>原始图像</strong><span>OCR 框选</span></div><div className="ocr-canvas">{missingPreview ? <NoContent text="该页没有可用的预览图，仅显示识别版面。" /> : stage ? <NoContent text="该页缺少尺寸信息，无法对齐坐标。" /> : <div className="ocr-image-stage" style={{ aspectRatio: `${width} / ${height}` }}><img src={imageUrl} alt={`${sourceLabel} OCR 校对`} />{visible && <div className="ocr-overlay" aria-label="OCR 文本坐标标注">{blocks.map((block, index) => <button type="button" key={index} className={selected === index ? 'selected' : ''} style={rect(block.bbox)} onClick={() => selectBlock(index)} aria-label={`文本块 ${index + 1}：${String(block.text || '')}`}><span>{index + 1}</span></button>)}</div>}</div>}</div></section><section className="ocr-pane"><div className="ocr-pane-heading"><strong>识别版面</strong><span>可视化重建</span></div><div className="ocr-layout-canvas">{stage ? <NoContent text="该页缺少尺寸信息，无法重建版面。" /> : <OcrLayoutCanvas blocks={blocks} width={width} height={height} selected={selected} onSelect={selectBlock} />}</div></section></div>
-  {selected !== null && <aside className="ocr-selection"><span>文本块 {selected + 1}</span><strong>{String(blocks[selected]?.text || '')}</strong><small>置信度：{Number((blocks[selected]?.metadata as Json | undefined)?.confidence || 0).toFixed(3)}</small></aside>}</section>
+  <div className="ocr-comparison"><section className="ocr-pane"><div className="ocr-pane-heading"><strong>原始图像</strong><span>OCR 框选</span></div><div className="ocr-canvas">{missingPreview ? <NoContent text="该页没有可用的预览图，仅显示识别版面。" /> : stage ? <NoContent text="该页缺少尺寸信息，无法对齐坐标。" /> : <div className="ocr-image-stage" style={{ aspectRatio: `${width} / ${height}` }}><img src={imageUrl} alt={`${sourceLabel} OCR 校对`} />{visible && <div className="ocr-overlay" aria-label="OCR 图文坐标标注">{blocks.map((block, index) => <button type="button" key={index} className={selected === index ? 'selected' : ''} style={rect(block.bbox)} onClick={() => selectBlock(index)} aria-label={`${block.kind === 'image' ? '图片块' : '文本块'} ${index + 1}：${String(block.text || (block.metadata as Json | undefined)?.filename || '')}`}><span>{index + 1}</span></button>)}</div>}</div>}</div></section><section className="ocr-pane"><div className="ocr-pane-heading"><strong>识别版面</strong><span>可视化重建</span></div><div className="ocr-layout-canvas">{stage ? <NoContent text="该页缺少尺寸信息，无法重建版面。" /> : <OcrLayoutCanvas blocks={blocks} width={width} height={height} selected={selected} onSelect={selectBlock} taskId={taskId} document={document} artifacts={artifacts} />}</div></section></div>
+  {selected !== null && <aside className="ocr-selection"><span>{blocks[selected]?.kind === 'image' ? '图片块' : '文本块'} {selected + 1}</span><strong>{String(blocks[selected]?.text || (blocks[selected]?.metadata as Json | undefined)?.filename || '')}</strong><small>置信度：{Number((blocks[selected]?.metadata as Json | undefined)?.confidence || 0).toFixed(3)}</small></aside>}</section>
 }
-function OcrLayoutCanvas({ blocks, width, height, selected, onSelect }: { blocks: Json[]; width: number; height: number; selected: number | null; onSelect: (index: number) => void }) {
+function OcrCrop({ url, label, style, selected, onSelect }: { url: string; label: string; style: CSSProperties; selected: boolean; onSelect: () => void }) {
+  const [failed, setFailed] = useState(false)
+  return <button type="button" className={`ocr-crop ${selected ? 'selected' : ''}`} style={style} onClick={onSelect} aria-label={label}>{url && !failed ? <img src={url} alt={label} onError={() => setFailed(true)} /> : <span role="status">{url ? '图片加载失败' : '图片文件不可用'}</span>}</button>
+}
+function OcrLayoutCanvas({ blocks, width, height, selected, onSelect, taskId, document, artifacts }: { blocks: Json[]; width: number; height: number; selected: number | null; onSelect: (index: number) => void; taskId: string; document?: Json; artifacts: Artifact[] }) {
  const canvasRef = useRef<HTMLCanvasElement>(null)
- const draw = () => { const canvas = canvasRef.current; if (!canvas) return; const context = canvas.getContext('2d'); if (!context) return; const ratio = window.devicePixelRatio || 1; const displayWidth = canvas.clientWidth; const displayHeight = displayWidth * height / width; canvas.width = Math.round(displayWidth * ratio); canvas.height = Math.round(displayHeight * ratio); context.setTransform(ratio, 0, 0, ratio, 0, 0); context.clearRect(0, 0, displayWidth, displayHeight); context.fillStyle = '#fff'; context.fillRect(0, 0, displayWidth, displayHeight); const scale = displayWidth / width; blocks.forEach((block, index) => { const values = (block.bbox as unknown[]).map(Number); const xs = values.filter((_, itemIndex) => itemIndex % 2 === 0); const ys = values.filter((_, itemIndex) => itemIndex % 2 === 1); const x = Math.min(...xs) * scale; const y = Math.min(...ys) * scale; const boxWidth = (Math.max(...xs) - Math.min(...xs)) * scale; const boxHeight = (Math.max(...ys) - Math.min(...ys)) * scale; const text = String(block.text || ''); let fontSize = Math.max(5, boxHeight * .8); context.font = `${fontSize}px Arial, 'Noto Sans SC', sans-serif`; const measured = context.measureText(text).width; if (measured > boxWidth - 4) { fontSize = Math.max(4, fontSize * Math.max(0.1, (boxWidth - 4) / measured)); context.font = `${fontSize}px Arial, 'Noto Sans SC', sans-serif` } context.save(); context.beginPath(); context.rect(x, y, boxWidth, boxHeight); context.clip(); context.fillStyle = '#263d49'; context.textBaseline = 'middle'; context.fillText(text, x + 2, y + boxHeight / 2); context.restore(); context.strokeStyle = index === selected ? '#e68722' : 'rgba(74, 157, 181, .38)'; context.lineWidth = index === selected ? 2 : 1; context.strokeRect(x, y, boxWidth, boxHeight) }) }
+ const draw = () => { const canvas = canvasRef.current; if (!canvas) return; const context = canvas.getContext('2d'); if (!context) return; const ratio = window.devicePixelRatio || 1; const displayWidth = canvas.clientWidth; const displayHeight = displayWidth * height / width; canvas.width = Math.round(displayWidth * ratio); canvas.height = Math.round(displayHeight * ratio); context.setTransform(ratio, 0, 0, ratio, 0, 0); context.clearRect(0, 0, displayWidth, displayHeight);  const scale = displayWidth / width; blocks.forEach((block, index) => { const values = (block.bbox as unknown[]).map(Number); const xs = values.filter((_, itemIndex) => itemIndex % 2 === 0); const ys = values.filter((_, itemIndex) => itemIndex % 2 === 1); const x = Math.min(...xs) * scale; const y = Math.min(...ys) * scale; const boxWidth = (Math.max(...xs) - Math.min(...xs)) * scale; const boxHeight = (Math.max(...ys) - Math.min(...ys)) * scale; const text = String(block.text || ''); let fontSize = Math.max(5, boxHeight * .8); context.font = `${fontSize}px Arial, 'Noto Sans SC', sans-serif`; const measured = context.measureText(text).width; if (measured > boxWidth - 4) { fontSize = Math.max(4, fontSize * Math.max(0.1, (boxWidth - 4) / measured)); context.font = `${fontSize}px Arial, 'Noto Sans SC', sans-serif` } context.save(); context.beginPath(); context.rect(x, y, boxWidth, boxHeight); context.clip(); context.fillStyle = '#263d49'; context.textBaseline = 'middle'; if (block.kind !== 'image') context.fillText(text, x + 2, y + boxHeight / 2); context.restore(); context.strokeStyle = index === selected ? '#e68722' : 'rgba(74, 157, 181, .38)'; context.lineWidth = index === selected ? 2 : 1; context.strokeRect(x, y, boxWidth, boxHeight) }) }
  useEffect(() => { draw(); if (typeof ResizeObserver === 'undefined') return; const observer = new ResizeObserver(draw); if (canvasRef.current) observer.observe(canvasRef.current); return () => observer.disconnect() }, [blocks, width, height, selected])
- return <div className="ocr-layout-stage" style={{ aspectRatio: `${width} / ${height}` }}><canvas ref={canvasRef} onClick={(event) => { const canvas = canvasRef.current; if (!canvas) return; const bounds = canvas.getBoundingClientRect(); const x = (event.clientX - bounds.left) * width / bounds.width; const y = (event.clientY - bounds.top) * height / bounds.height; const index = blocks.findIndex((block) => { const values = (block.bbox as unknown[]).map(Number); const xs = values.filter((_, itemIndex) => itemIndex % 2 === 0); const ys = values.filter((_, itemIndex) => itemIndex % 2 === 1); return x >= Math.min(...xs) && x <= Math.max(...xs) && y >= Math.min(...ys) && y <= Math.max(...ys) }); if (index >= 0) onSelect(index) }} aria-label="OCR 重建版面" /></div>
+ return <div className="ocr-layout-stage" style={{ aspectRatio: `${width} / ${height}` }}>{blocks.map((block, index) => {
+    if (block.kind !== 'image') return null
+    const values = (block.bbox as unknown[]).map(Number); const xs = values.filter((_, i) => i % 2 === 0); const ys = values.filter((_, i) => i % 2 === 1)
+    const url = ocrCropUrl(block, taskId, document, artifacts)
+    return <OcrCrop key={`${index}-${url}`} url={url} label={`图片块 ${index + 1}：${String((block.metadata as Json | undefined)?.filename || '裁剪图')}`} style={{ left: `${Math.min(...xs) / width * 100}%`, top: `${Math.min(...ys) / height * 100}%`, width: `${(Math.max(...xs) - Math.min(...xs)) / width * 100}%`, height: `${(Math.max(...ys) - Math.min(...ys)) / height * 100}%` }} selected={selected === index} onSelect={() => onSelect(index)} />
+  })}<canvas ref={canvasRef} onClick={(event) => { const canvas = canvasRef.current; if (!canvas) return; const bounds = canvas.getBoundingClientRect(); const x = (event.clientX - bounds.left) * width / bounds.width; const y = (event.clientY - bounds.top) * height / bounds.height; const index = blocks.findIndex((block) => { const values = (block.bbox as unknown[]).map(Number); const xs = values.filter((_, itemIndex) => itemIndex % 2 === 0); const ys = values.filter((_, itemIndex) => itemIndex % 2 === 1); return x >= Math.min(...xs) && x <= Math.max(...xs) && y >= Math.min(...ys) && y <= Math.max(...ys) }); if (index >= 0) onSelect(index) }} aria-label="OCR 重建版面" /></div>
 }
 function Stat({ label, value }: { label: string; value: string }) { return <div className="stat"><span>{label}</span><strong>{value}</strong></div> }
 function NoContent({ text }: { text: string }) { return <div className="no-content">{text}</div> }

@@ -13,6 +13,9 @@ from app.storage.atomic import atomic_write_json
 from app.storage.ids import new_id, require_id
 
 
+VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".avi", ".webm"})
+
+
 class StoredFilePublic(BaseModel):
     file_id: str
     filename: str
@@ -38,9 +41,11 @@ class StoredFileRecord(BaseModel):
 class LocalFileStore:
     """Controlled local upload repository with separate public and internal views."""
 
-    def __init__(self, root: str, max_size_mb: int, allowed_suffixes: str, min_free_mb: int = 0) -> None:
+    def __init__(self, root: str, max_size_mb: int, allowed_suffixes: str, min_free_mb: int = 0,
+                 video_max_size_mb: int | None = None) -> None:
         self.root = Path(root).resolve()
         self.max_size_bytes = max_size_mb * 1024 * 1024
+        self.video_max_size_bytes = (video_max_size_mb if video_max_size_mb is not None else max_size_mb) * 1024 * 1024
         self.min_free_bytes = min_free_mb * 1024 * 1024
         self.allowed_suffixes = {item.strip().lower() for item in allowed_suffixes.split(",") if item.strip()}
         self.root.mkdir(parents=True, exist_ok=True)
@@ -48,6 +53,7 @@ class LocalFileStore:
     async def save(self, upload: UploadFile) -> StoredFileRecord:
         filename = Path(upload.filename or "upload.bin").name
         suffix = Path(filename).suffix.lower()
+        max_bytes = self.video_max_size_bytes if suffix in VIDEO_SUFFIXES else self.max_size_bytes
         if self.allowed_suffixes and suffix not in self.allowed_suffixes:
             raise ValueError(f"不支持上传该文件类型: {suffix or '<无后缀>'}")
         if self.min_free_bytes and shutil.disk_usage(self.root).free < self.min_free_bytes:
@@ -64,8 +70,8 @@ class LocalFileStore:
             with temporary.open("xb") as output:
                 while chunk := await upload.read(1024 * 1024):
                     written += len(chunk)
-                    if written > self.max_size_bytes:
-                        raise ValueError(f"文件超过 {self.max_size_bytes // (1024 * 1024)} MB 上传限制")
+                    if written > max_bytes:
+                        raise ValueError(f"文件超过 {max_bytes // (1024 * 1024)} MB 上传限制")
                     digest.update(chunk)
                     output.write(chunk)
                 output.flush()

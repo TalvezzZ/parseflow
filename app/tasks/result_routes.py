@@ -110,4 +110,47 @@ def result_router(task_manager, artifact_repository) -> APIRouter:
             raise HTTPException(status_code=404, detail={"code": "result_file_missing", "message": "结果文件不可用"}) from exc
         return FileResponse(path, filename=path.name)
 
+    @router.get("/api/v1/tasks/{task_id}/timeline")
+    async def get_timeline(task_id: str, after_ms: int = Query(default=0, ge=0, le=2**53-1),
+                           after_index: int = Query(default=-1, ge=-1, le=2**31-1),
+                           limit: int = Query(default=100, ge=1, le=200)) -> dict:
+        task = await task_result(task_id)
+        document = task.result.document or {}
+        media = (document.get("metadata") or {}).get("media")
+        if document.get("document_type") not in {"audio", "video"} or not isinstance(media, dict):
+            raise HTTPException(status_code=404, detail={"code": "media_timeline_missing", "message": "此任务没有字幕时间轴"})
+        if not media.get("subtitle_available"):
+            return {"segments": [], "next_cursor": None}
+        if not task.result.result_ref:
+            # Old embedded documents stay readable; no arbitrary file paths accepted.
+            segments = []
+            for index, block in enumerate(document.get("blocks") or []):
+                metadata = block.get("metadata") or {}
+                if metadata.get("source") == "embedded_subtitle":
+                    segments.append(dict(metadata, text=block.get("text", ""), cue_index=metadata.get("cue_index", index)))
+            segments.sort(key=lambda cue: (cue["start_ms"], cue["cue_index"]))
+            selected = [cue for cue in segments if (cue["start_ms"], cue["cue_index"]) > (after_ms, after_index)]
+            rows, size = [], 0
+            for cue in selected[:limit]:
+                cost = len(json.dumps(cue, ensure_ascii=False).encode())
+                if size + cost > 1024 * 1024:
+                    if not rows:
+                        raise HTTPException(status_code=413, detail={"code": "media_cue_too_large", "message": "字幕片段超过预览上限"})
+                    break
+                rows.append(cue)
+                size += cost
+            last = rows[-1] if rows else None
+            cursor = {"after_ms": last["start_ms"], "after_index": last["cue_index"]} if last and len(selected) > len(rows) else None
+            return {"segments": rows, "next_cursor": cursor}
+        try:
+            from app.skills.media.timeline import read_timeline_page
+            return await asyncio.to_thread(read_timeline_page, artifact_repository.workspace(task_id),
+                after_ms=after_ms, after_index=after_index, limit=limit)
+        except ResultPageTooLarge as exc:
+            raise HTTPException(status_code=413, detail={"code": "media_cue_too_large", "message": str(exc)}) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail={"code": "media_timeline_missing", "message": "字幕时间轴文件不可用"}) from exc
+        except (ResultStorageError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail={"code": "media_timeline_invalid", "message": "字幕时间轴校验失败"}) from exc
+
     return router
