@@ -42,6 +42,7 @@ SECTION_MAP: dict[int, dict[str, str]] = {
         "Choose the standard PDF parser": "选择标准 PDF 解析器",
         "Required": "必需",
         "Optional capabilities": "可选能力",
+        "OCR / layout concurrent inference (working tree)": "OCR / 版面模型并发推理（当前工作区）",
         "Enable local OCR for scanned PDFs and images": "为扫描 PDF 与图片启用本地 OCR",
         "MCP server": "MCP 服务",
     },
