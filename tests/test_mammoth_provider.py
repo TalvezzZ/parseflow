@@ -38,6 +38,8 @@ def fake_mammoth_module():
 @pytest.mark.asyncio
 async def test_mammoth_provider_returns_unified_docx_result(monkeypatch, tmp_path) -> None:
     monkeypatch.setitem(sys.modules, "mammoth", fake_mammoth_module())
+    from app.skills.word.numbering import NumberingResult
+    monkeypatch.setattr("app.skills.word.adapters.mammoth.resolve_numbering", lambda path: NumberingResult())
     docx_path = tmp_path / "demo.docx"
     docx_path.write_bytes(b"fake-docx")
 
