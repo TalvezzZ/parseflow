@@ -4,6 +4,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App, MediaUploadOptions, MediaSummary, MediaTimeline, appendMediaOptions, mediaTimestamp, OcrProofing, ParseModeSelector, SpreadsheetTables, ResultUnits, ArtifactDirectory, Table, TaskCenter, TaskView, ocrPages, ocrCropUrl } from './main'
 import type { ParseMode } from './main'
 
+describe('processing service layout', () => {
+  it('shows the creation flow and enables parsing after a file is selected', async () => {
+    window.history.replaceState({}, '', '/')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({items: [], allowed_suffixes: ['.png'], max_upload_bytes: 104857600, task_filters: []}), {headers: {'Content-Type': 'application/json'}})))
+    const {container} = render(<App />)
+    expect(screen.getByRole('button', {name: /开始智能解析/})).toBeDisabled()
+    expect(screen.getByRole('heading', {name: '解析流程'})).toBeInTheDocument()
+    expect(container.querySelector('.creation-panel')).toHaveAttribute('open')
+    fireEvent.change(container.querySelector('input[type=file]')!, {target: {files: [new File(['image'], 'sample.png', {type: 'image/png'})]}})
+    expect(screen.getByRole('button', {name: /开始智能解析/})).toBeEnabled()
+    expect(container.querySelector('.dropzone')).toHaveClass('has-file')
+  })
+})
+
 const task = { task_id: `task_${'1'.repeat(32)}`, file_id: `file_${'2'.repeat(32)}`, status: 'interrupted', created_at: new Date().toISOString(), result: { status: 'failed', artifacts: [], steps: [], warnings: [], metrics: {} } }
 
 describe('TaskView accessibility', () => {
@@ -31,17 +45,26 @@ describe('TaskView accessibility', () => {
     ]
     render(<TaskView task={completed as any} headingRef={createRef()} events={events} plans={[]} tables={[]} representations={{}} artifacts={completed.result.artifacts} activeTab="overview" setActiveTab={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} onDelete={vi.fn()} backToList={vi.fn()} />)
     expect(screen.queryByRole('tab', { name: 'HTML 预览' })).not.toBeInTheDocument()
+    const execution = screen.getByText('执行过程与解析步骤').closest('details')!
+    expect(execution).not.toHaveAttribute('open')
+    fireEvent.click(screen.getByText('执行过程与解析步骤'))
+    expect(execution).toHaveAttribute('open')
     expect(screen.getByRole('button', { name: '展开全部 4 个事件' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '展开全部 4 个事件' }))
     expect(screen.getByRole('button', { name: '收起事件' })).toBeInTheDocument()
   })
 })
 
+async function chooseOption(label: string, option: string) {
+  fireEvent.pointerDown(screen.getByRole('combobox', { name: label }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+  fireEvent.click(await screen.findByRole('option', { name: option }))
+}
+
 describe('TaskCenter', () => {
-  it('updates filters and exposes cursor pagination', () => {
+  it('updates filters and exposes cursor pagination', async () => {
     const setFilters = vi.fn(); const loadMore = vi.fn(); const filters = { status: '', fileType: '', provider: '', errorCode: '', query: '', createdAfter: '', createdBefore: '' }
     render(<TaskCenter recent={[task as any]} open={vi.fn()} filters={filters} setFilters={setFilters} nextCursor="next" loadMore={loadMore} />)
-    fireEvent.change(screen.getByLabelText('状态'), { target: { value: 'interrupted' } })
+    await chooseOption('状态', '服务中断')
     expect(setFilters).toHaveBeenCalledWith({ ...filters, status: 'interrupted' })
     fireEvent.click(screen.getByRole('button', { name: '加载更多' })); expect(loadMore).toHaveBeenCalled()
   })
@@ -315,7 +338,7 @@ describe('Uniform file-backed results', () => {
     expect(fetcher.mock.calls[2][0]).toContain('offset=7')
     fireEvent.click(screen.getByRole('button', { name: '上一页' }))
     await screen.findByText(/first-page/)
-    fireEvent.change(screen.getByLabelText('内容单元'), { target: { value: 'page-2' } })
+    await chooseOption('内容单元', '第 2 页（1 条）')
     await waitFor(() => expect(fetcher.mock.calls[4][0]).toContain('/page-2/records?offset=0'))
   })
 
@@ -338,7 +361,7 @@ describe('Uniform file-backed results', () => {
     fireEvent.click(screen.getByRole('button', { name: '按内容单元查看' }))
     await screen.findByLabelText('内容单元')
     const signal = (fetcher.mock.calls[1] as unknown as [string, RequestInit])[1].signal
-    fireEvent.change(screen.getByLabelText('内容单元'), { target: { value: 'two' } })
+    await chooseOption('内容单元', '单元二（1 条）')
     expect(signal?.aborted).toBe(true)
     resolveFirst(response({ records: [{ text: 'stale' }], next_offset: null }))
     await screen.findByText(/current/)
@@ -440,14 +463,14 @@ describe('media upload controls', () => {
     await waitFor(() => expect(screen.queryByText('正在创建任务…')).not.toBeInTheDocument())
     window.history.replaceState({}, '', originalPath)
   })
-  it('uses native labeled controls and explains video/audio defaults truthfully', () => {
+  it('uses labeled controls and explains video/audio defaults truthfully', async () => {
     function Controls() { const [value, onChange] = useState(defaults); return <MediaUploadOptions kind="video" value={value} onChange={onChange as any} /> }
     render(<Controls />)
     expect(screen.getByText(/默认提取已有文本字幕，不生成音频文件/)).toBeInTheDocument()
     expect(screen.getByText(/不执行语音转写/)).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('音轨处理'), { target: { value: 'skip' } })
+    await chooseOption('音轨处理', '跳过音轨处理')
     expect(screen.getByLabelText(/音轨编号/)).toBeDisabled()
-    fireEvent.change(screen.getByLabelText('字幕处理'), { target: { value: 'skip' } })
+    await chooseOption('字幕处理', '跳过字幕处理')
     expect(screen.getByLabelText(/字幕轨编号/)).toBeDisabled()
     expect(screen.getByLabelText(/字幕语言/)).toHaveAttribute('maxlength', '32')
   })

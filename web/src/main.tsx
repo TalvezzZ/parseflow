@@ -2,6 +2,8 @@ import { ChangeEvent, DragEvent, FormEvent, KeyboardEvent, type CSSProperties, u
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 import './dashboard.css'
+import { ServiceSelect } from './ServiceSelect'
+import './product.css'
 import { ApiError, api, errorMessage } from './api'
 import { version as appVersion } from '../package.json'
 
@@ -123,7 +125,10 @@ export function App() {
   const [mediaOptions, setMediaOptions] = useState<MediaOptions>(defaultMediaOptions)
   const [parseMenuOpen, setParseMenuOpen] = useState(false)
   const [task, setTask] = useState<Task | null>(null)
+  const [taskLoading, setTaskLoading] = useState(() => /^\/tasks\/task_[0-9a-f]{32}$/.test(window.location.pathname))
+  const [taskCenterOpen, setTaskCenterOpen] = useState(() => new URLSearchParams(window.location.search).get('view') === 'tasks')
   const [recent, setRecent] = useState<Task[]>([])
+  const [listLoading, setListLoading] = useState(true)
   const [activeTab, setActiveTab] = useState<'overview' | 'text' | 'tables' | 'markdown' | 'ocr' | 'html' | 'json' | 'artifacts' | 'details' | 'timeline'>('overview')
   const [error, setError] = useState('')
   const [events, setEvents] = useState<TaskEvent[]>([])
@@ -145,19 +150,24 @@ export function App() {
     api<Capabilities>('/api/v1/capabilities').then(setCapabilities).catch(() => undefined)
     const match = window.location.pathname.match(/^\/tasks\/(task_[0-9a-f]{32})$/)
     const tabParam = new URLSearchParams(window.location.search).get('tab')
-    if (match) api<Task>(`/api/v1/tasks/${match[1]}`).then((item) => { setTask(item); if (tabParam) setActiveTab(tabParam as never); setTimeout(() => headingRef.current?.focus({ preventScroll: true }), 0) }).catch((err) => setError(taskLoadError(err)))
+    if (match) api<Task>(`/api/v1/tasks/${match[1]}`).then((item) => { setTask(item); if (tabParam) setActiveTab(tabParam as never); setTimeout(() => headingRef.current?.focus({ preventScroll: true }), 0) }).catch((err) => setError(taskLoadError(err))).finally(() => setTaskLoading(false))
   }, [])
 
-  useEffect(() => { const pop = () => { const match = window.location.pathname.match(/^\/tasks\/(task_[0-9a-f]{32})$/); if (!match) { setTask(null); return } api<Task>(`/api/v1/tasks/${match[1]}`).then(setTask).catch((err) => setError(taskLoadError(err))) }; window.addEventListener('popstate', pop); return () => window.removeEventListener('popstate', pop) }, [])
+  useEffect(() => { const pop = () => { const match = window.location.pathname.match(/^\/tasks\/(task_[0-9a-f]{32})$/); if (!match) { setTask(null); setTaskCenterOpen(new URLSearchParams(window.location.search).get('view') === 'tasks'); return } api<Task>(`/api/v1/tasks/${match[1]}`).then(setTask).catch((err) => setError(taskLoadError(err))) }; window.addEventListener('popstate', pop); return () => window.removeEventListener('popstate', pop) }, [])
 
   useEffect(() => {
-    if (window.location.pathname === '/') window.history.replaceState({}, '', filterUrl(filters))
+    if (window.location.pathname === '/') {
+      const url = new URL(filterUrl(filters), window.location.origin)
+      if (taskCenterOpen) url.searchParams.set('view', 'tasks')
+      window.history.replaceState({}, '', url.pathname + url.search)
+    }
+    setListLoading(true)
     const generation = ++listRequestRef.current
     const id = window.setTimeout(() => api<{ items: Task[]; next_cursor?: string }>(taskQuery(filters))
       .then((payload) => { if (generation === listRequestRef.current) { setRecent(payload.items); setNextCursor(payload.next_cursor); setStale(false) } })
-      .catch((err) => { if (generation === listRequestRef.current) { setError(errorMessage(err)); setStale(true) } }), 200)
+      .catch((err) => { if (generation === listRequestRef.current) { setError(errorMessage(err)); setStale(true) } }).finally(() => { if (generation === listRequestRef.current) setListLoading(false) }), 200)
     return () => window.clearTimeout(id)
-  }, [filters])
+  }, [filters, taskCenterOpen])
 
   useEffect(() => { if (task) headingRef.current?.focus({ preventScroll: true }) }, [task?.task_id])
 
@@ -184,10 +194,20 @@ export function App() {
     return () => { stopped = true; window.clearTimeout(timer) }
   }, [task?.task_id, task?.status])
 
+  const showTaskCenter = () => {
+    setTask(null); setTaskCenterOpen(true); setActiveTab('overview'); setError('')
+    const url = new URL(filterUrl(filters), window.location.origin)
+    url.searchParams.set('view', 'tasks')
+    window.history.pushState({}, '', url.pathname + url.search)
+  }
+  const showCreation = () => {
+    setTask(null); setTaskCenterOpen(false); setError('')
+    window.history.pushState({}, '', '/')
+  }
   const openTask = (item: Task) => { setTask(item); setActiveTab('overview'); setError(''); window.history.pushState({}, '', `/tasks/${item.task_id}`); window.setTimeout(() => headingRef.current?.focus({ preventScroll: true }), 0) }
   const retryTask = async () => { if (!task) return; try { const created = await api<SubmittedTask>(`/api/v1/tasks/${task.task_id}/retry`, { method: 'POST' }); const next = await api<Task>(`/api/v1/tasks/${created.task_id}`); setRecent((items) => [next, ...items.filter((item) => item.task_id !== next.task_id)]); openTask(next) } catch (err) { setError(errorMessage(err)) } }
   const cancelTask = async () => { if (!task) return; try { setTask(await api<Task>(`/api/v1/tasks/${task.task_id}/cancel`, { method: 'POST' })) } catch (err) { setError(errorMessage(err)) } }
-  const deleteTask = async () => { if (!task) return; if (!window.confirm(`确定删除任务「${taskFilename(task)}」？此操作不可撤销。`)) return; try { await api<void>(`/api/v1/tasks/${task.task_id}`, { method: 'DELETE' }); setTask(null); setEvents([]); window.history.pushState({}, '', filterUrl(filters)); setRecent((items) => items.filter((item) => item.task_id !== task.task_id)) } catch (err) { setError(errorMessage(err)) } }
+  const deleteTask = async () => { if (!task) return; if (!window.confirm(`确定删除任务「${taskFilename(task)}」？此操作不可撤销。`)) return; try { await api<void>(`/api/v1/tasks/${task.task_id}`, { method: 'DELETE' }); setTask(null); setTaskCenterOpen(true); setEvents([]); const listUrl = new URL(filterUrl(filters), window.location.origin); listUrl.searchParams.set('view', 'tasks'); window.history.pushState({}, '', listUrl.pathname + listUrl.search); setRecent((items) => items.filter((item) => item.task_id !== task.task_id)) } catch (err) { setError(errorMessage(err)) } }
 
   const document = useMemo(() => documentOf(task), [task])
   const choose = (candidate?: File) => { if (!candidate) return; const suffix = `.${candidate.name.split('.').pop()?.toLowerCase()}`; const maxBytes = capabilities?.max_upload_bytes_by_suffix?.[suffix] ?? capabilities?.max_upload_bytes; if (capabilities && (!capabilities.allowed_suffixes.includes(suffix) || candidate.size > maxBytes!)) { setError(candidate.size > maxBytes! ? `文件超过 ${fileSize(maxBytes!)} 上限` : `不支持 ${suffix} 文件`); return } setFile(candidate); setMediaOptions(defaultMediaOptions); setError('') }
@@ -215,24 +235,38 @@ export function App() {
   const fileId = task?.file_id
   const loadMore = async () => { if (!nextCursor) return; const generation = listRequestRef.current; try { const payload = await api<{ items: Task[]; next_cursor?: string }>(taskQuery(filters, nextCursor)); if (generation === listRequestRef.current) { setRecent((items) => [...items, ...payload.items.filter((item) => !items.some((existing) => existing.task_id === item.task_id))]); setNextCursor(payload.next_cursor) } } catch (err) { if (generation === listRequestRef.current) { setError(errorMessage(err)); setStale(true) } } }
 
-  return <main className="app-shell">
-    <header className="app-header"><span className="brand-mark" aria-hidden="true">✦</span><div><p className="eyebrow">PARSEFLOW · {appVersion}</p><h1>智能文档工作台</h1><p className="subtitle">上传一个文件，系统会自动规划并执行合适的解析流程。</p></div><span className={`service ${stale ? 'stale' : ''}`} role="status"><i /> {stale ? '连接中断 · 数据可能已过期' : '服务就绪'}</span></header>
-    <section className={`workspace-grid ${task ? 'task-active' : ''}`}>
-      <aside className="upload-panel"><h2>开始解析</h2><form onSubmit={submit}>
-        <div className="dropzone" role="button" tabIndex={0} aria-label="选择要解析的文件" onDrop={onDrop} onDragOver={(event) => event.preventDefault()} onClick={openFilePicker} onKeyDown={onDropzoneKeyDown}>
+  return <main className={`app-shell product-shell ${task || taskLoading ? 'result-view' : taskCenterOpen ? 'tasks-view' : 'creation-view'}`}>
+    <a className="skip-to-workspace" href="#workspace">跳到工作区</a>
+    <header className="app-header">
+      <a className="brand-lockup" href="/" onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); showCreation() } }} aria-label="ParseFlow 首页">
+        <span className="brand-mark" aria-hidden="true">✦</span>
+        <span className="brand-copy"><strong translate="no">ParseFlow</strong><small>文档解析工作台</small></span>
+      </a>
+      <nav className="header-actions" aria-label="工作台导航">
+        <button type="button" aria-current={!task && !taskCenterOpen ? 'page' : undefined} onClick={showCreation}>新建解析</button>
+        <button type="button" aria-current={taskCenterOpen || task ? 'page' : undefined} onClick={showTaskCenter}>任务中心</button>
+        <span className={`service ${stale ? 'stale' : ''}`} role="status"><i aria-hidden="true" />{stale ? '连接中断' : '服务就绪'}</span>
+      </nav>
+    </header>
+    <div className="page-heading"><h1>{task || taskLoading ? '解析结果' : taskCenterOpen ? '任务中心' : '把文档，变成可用的内容。'}</h1><p>{task || taskLoading ? '查看提取内容，对照原图校对，下载完整结果。' : taskCenterOpen ? '查找已提交的文件，继续查看、校对和下载。' : '从 PDF、Office 和图片中提取文字、表格与图片，集中查看每一份结果。'}</p></div>
+    <section id="workspace" tabIndex={-1} className={`workspace-grid service-workspace ${task ? 'task-active' : ''}`}>
+      {taskLoading && <section className="content-panel" role="status" aria-live="polite"><h2>正在读取解析结果…</h2><p>正在加载任务信息和已保存的内容。</p></section>}
+      {!taskLoading && (!taskCenterOpen || task) && <aside className="upload-panel"><details className="creation-panel" open={!task}><summary>新建解析任务</summary><h2>开始解析</h2><p className="creation-description">选择文件和解析方式，提取可查看、可下载的内容。</p><form onSubmit={submit}>
+        <div className={`dropzone ${file ? 'has-file' : ''}`} role="button" tabIndex={0} aria-label="选择要解析的文件" onDrop={onDrop} onDragOver={(event) => event.preventDefault()} onClick={openFilePicker} onKeyDown={onDropzoneKeyDown}>
           <input ref={inputRef} type="file" onChange={(event: ChangeEvent<HTMLInputElement>) => choose(event.target.files?.[0])} hidden />
-          <span className="upload-icon">↑</span><strong>{file ? file.name : '拖拽文件到这里'}</strong><small>{file ? `${file.type || '未知类型'} · ${fileSize(file.size)}` : capabilities ? `PDF · Office · 图片 · 文本 · 音视频等 ${capabilities.allowed_suffixes.length} 种格式` : '正在读取服务端上传能力…'}</small>{!file && <em className="dropzone-browse">点击浏览文件 <i>·</i> 最大 {capabilities ? fileSize(capabilities.max_upload_bytes) : '—'}{capabilities?.max_upload_bytes_by_suffix?.['.mp4'] && capabilities.max_upload_bytes_by_suffix['.mp4'] !== capabilities.max_upload_bytes ? `，视频 ${fileSize(capabilities.max_upload_bytes_by_suffix['.mp4'])}` : ''}</em>}
+          <span className="upload-icon" aria-hidden="true">↑</span><strong>{file ? file.name : '拖拽文件到这里'}</strong><small>{file ? `${file.type || '未知类型'} · ${fileSize(file.size)}` : capabilities ? `PDF · Office · 图片 · 文本 · 音视频等 ${capabilities.allowed_suffixes.length} 种格式` : '正在读取服务端上传能力…'}</small>{!file && <em className="dropzone-browse">点击浏览文件 <i>·</i> 最大 {capabilities ? fileSize(capabilities.max_upload_bytes) : '—'}{capabilities?.max_upload_bytes_by_suffix?.['.mp4'] && capabilities.max_upload_bytes_by_suffix['.mp4'] !== capabilities.max_upload_bytes ? `，视频 ${fileSize(capabilities.max_upload_bytes_by_suffix['.mp4'])}` : ''}</em>}
         </div>
         {file && <div className="selected-file"><span><strong>已选择文件</strong><small>{file.name}</small></span><button type="button" onClick={clearFile} aria-label="移除已选择的文件">移除</button></div>}
-        <ParseModeSelector value={parseMode} onChange={setParseMode} open={parseMenuOpen} setOpen={setParseMenuOpen} enhancedAvailable={capabilities?.parse_modes ? capabilities.parse_modes.includes('enhanced') : true} />
+        <div className="creation-action-row"><ParseModeSelector value={parseMode} onChange={setParseMode} open={parseMenuOpen} setOpen={setParseMenuOpen} enhancedAvailable={capabilities?.parse_modes ? capabilities.parse_modes.includes('enhanced') : true} /><button className="primary" disabled={submitting || !file}>{submitting ? '正在创建任务…' : '开始智能解析'}</button></div>
         <details className="upload-options"><summary>更多设置与支持格式</summary>{file && mediaKind(file.name) && <MediaUploadOptions kind={mediaKind(file.name)!} value={mediaOptions} onChange={setMediaOptions} />}<SupportedFormats /><label>解析目标 <span>可选</span><textarea value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="例如：提取表格并输出 Markdown" rows={3} /></label></details>
         {error && <p className="error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
         {submitting && <div className="upload-progress" role="status" aria-live="polite"><progress max="100" value={uploadProgress} /><span>上传 {uploadProgress}%</span><button type="button" onClick={() => uploadRef.current?.abort()}>取消上传</button></div>}
-        <button className="primary" disabled={submitting}>{submitting ? '正在创建任务…' : '开始智能解析'} <span>→</span></button>
       </form>
-      <div className="hint"><strong>自动规划</strong><p>系统根据文件类型选择已注册的解析能力；复杂 RTF、旧版 Office 等会自动走增强处理路径。</p></div></aside>
-      <section className="content-panel">{task ? <TaskView task={task} headingRef={headingRef} events={events} document={document} fileId={fileId} plans={plans} tables={tables} representations={representations} artifacts={artifacts} activeTab={activeTab} setActiveTab={setActiveTab} onCancel={cancelTask} onRetry={retryTask} onDelete={deleteTask} backToList={() => { setTask(null); setActiveTab('overview'); setError(''); window.history.pushState({}, '', filterUrl(filters)) }} /> : <TaskCenter recent={recent} open={openTask} filters={filters} setFilters={setFilters} nextCursor={nextCursor} loadMore={loadMore} />}</section>
+      <div className="hint"><strong>自动规划</strong><p>系统根据文件类型选择已注册的解析能力；复杂 RTF、旧版 Office 等会自动走增强处理路径。</p></div></details></aside>}
+      {!taskLoading && !task && !taskCenterOpen && <aside className="processing-guide" aria-labelledby="processing-guide-title"><h2 id="processing-guide-title">解析流程</h2><ol><li><strong>上传与选择</strong><p>根据文件类型选择普通解析或 OCR 增强解析。</p></li><li><strong>提取与保存</strong><p>提取文字、表格和图片，完整结果保存为文件。</p></li><li><strong>校对与下载</strong><p>查看解析内容，在 OCR 校对中对照原图，下载所需产物。</p></li></ol></aside>}
+      {(task || taskCenterOpen) && <section className="content-panel">{task ? <TaskView task={task} headingRef={headingRef} events={events} document={document} fileId={fileId} plans={plans} tables={tables} representations={representations} artifacts={artifacts} activeTab={activeTab} setActiveTab={setActiveTab} onCancel={cancelTask} onRetry={retryTask} onDelete={deleteTask} backToList={showTaskCenter} /> : <TaskCenter recent={recent} open={openTask} filters={filters} setFilters={setFilters} nextCursor={nextCursor} loadMore={loadMore} loading={listLoading} loadError={stale ? error : undefined} />}</section>}
     </section>
+    <footer className="product-footer"><span translate="no">ParseFlow</span><span>v{appVersion}</span></footer>
   </main>
 }
 
@@ -292,8 +326,8 @@ export function ParseModeSelector({ value, onChange, open, setOpen, enhancedAvai
 export function MediaUploadOptions({ kind, value, onChange }: { kind: 'audio' | 'video'; value: MediaOptions; onChange: (value: MediaOptions) => void }) {
   const update = <K extends keyof MediaOptions>(key: K, next: MediaOptions[K]) => onChange({ ...value, [key]: next })
   return <fieldset className="media-upload-options"><legend>{kind === 'video' ? '视频处理设置' : '音频处理设置'}</legend><p id="media-options-description">{kind === 'video' ? '默认提取已有文本字幕，不生成音频文件。' : '默认生成标准音频文件。'}当前不执行语音转写（ASR）、抽帧或画面识别。</p><div className="media-options-grid">
-    <label>音轨处理<select name="media_audio_mode" value={value.audioMode} onChange={(event) => update('audioMode', event.target.value as MediaOptions['audioMode'])} aria-describedby="media-options-description"><option value="auto">自动（{kind === 'video' ? '不生成音频' : '生成标准音频'}）</option><option value="skip">跳过音轨处理</option><option value="normalize">生成标准音频</option></select></label>
-    <label>字幕处理<select name="media_subtitle_mode" value={value.subtitleMode} onChange={(event) => update('subtitleMode', event.target.value as MediaOptions['subtitleMode'])}><option value="auto">自动提取可用文本字幕</option><option value="skip">跳过字幕处理</option><option value="extract">提取指定或可用字幕</option></select></label>
+    <label>音轨处理<ServiceSelect label="音轨处理" name="media_audio_mode" value={value.audioMode} onValueChange={(next) => update('audioMode', next as MediaOptions['audioMode'])} descriptionId="media-options-description" options={[{value: 'auto', label: `自动（${kind === 'video' ? '不生成音频' : '生成标准音频'}）`}, {value: 'skip', label: '跳过音轨处理'}, {value: 'normalize', label: '生成标准音频'}]} /></label>
+    <label>字幕处理<ServiceSelect label="字幕处理" name="media_subtitle_mode" value={value.subtitleMode} onValueChange={(next) => update('subtitleMode', next as MediaOptions['subtitleMode'])} options={[{value: 'auto', label: '自动提取可用文本字幕'}, {value: 'skip', label: '跳过字幕处理'}, {value: 'extract', label: '提取指定或可用字幕'}]} /></label>
     <label>音轨编号 <span>可选</span><input name="audio_stream_index" type="number" min="0" step="1" inputMode="numeric" autoComplete="off" disabled={value.audioMode === 'skip'} value={value.audioIndex} onChange={(event) => update('audioIndex', event.target.value)} placeholder="例如：0…" /></label>
     <label>字幕轨编号 <span>可选</span><input name="subtitle_stream_index" type="number" min="0" step="1" inputMode="numeric" autoComplete="off" disabled={value.subtitleMode === 'skip'} value={value.subtitleIndex} onChange={(event) => update('subtitleIndex', event.target.value)} placeholder="例如：2…" /></label>
     <label className="media-language-option">字幕语言 <span>可选</span><input name="subtitle_language" maxLength={32} autoComplete="off" spellCheck={false} disabled={value.subtitleMode === 'skip'} value={value.subtitleLanguage} onChange={(event) => update('subtitleLanguage', event.target.value)} placeholder="例如：zh、zho、en…" /></label>
@@ -310,14 +344,35 @@ function SupportedFormats() {
     ['音频', 'MP3 · WAV · M4A · AAC · FLAC · OGG'],
     ['视频', 'MP4 · MOV · MKV · AVI · WEBM'],
   ]
-  return <section className="formats-guide" aria-labelledby="formats-title"><div className="formats-heading"><div><p className="formats-kicker">SUPPORTED FORMATS</p><h3 id="formats-title">支持的文件格式</h3></div><span>40+ 种</span></div><div className="format-list">{formats.map(([category, extensions]) => <div className="format-item" key={category}><strong>{category}</strong><span>{extensions}</span></div>)}</div><p className="formats-note">系统会根据文件类型自动选择合适的解析或预处理流程。</p></section>
+  return <section className="formats-guide" aria-labelledby="formats-title"><div className="formats-heading"><div><h3 id="formats-title">支持的文件格式</h3></div><span>40+ 种</span></div><div className="format-list">{formats.map(([category, extensions]) => <div className="format-item" key={category}><strong>{category}</strong><span>{extensions}</span></div>)}</div><p className="formats-note">系统会根据文件类型自动选择合适的解析或预处理流程。</p></section>
 }
-export function TaskCenter({ recent, open, filters, setFilters, nextCursor, loadMore }: { recent: Task[]; open: (task: Task) => void; filters: Filters; setFilters: (filters: Filters) => void; nextCursor?: string; loadMore: () => void }) {
+export function TaskCenter({ recent, open, filters, setFilters, nextCursor, loadMore, loading = false, loadError }: { recent: Task[]; open: (task: Task) => void; filters: Filters; setFilters: (filters: Filters) => void; nextCursor?: string; loadMore: () => void; loading?: boolean; loadError?: string }) {
   const update = (key: keyof Filters, value: string) => setFilters({ ...filters, [key]: value })
   const activeFilterCount = Object.values(filters).filter(Boolean).length
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const advancedFilterCount = [filters.fileType, filters.provider, filters.errorCode, filters.createdAfter, filters.createdBefore].filter(Boolean).length
-  return <div className="task-center"><div className="task-center-heading"><div><p className="eyebrow">TASK CENTER</p><h2>任务中心</h2></div><button className="clear-filters" type="button" disabled={!activeFilterCount} onClick={() => setFilters(emptyFilters)}><span aria-hidden="true">×</span> 清除筛选{activeFilterCount ? ` (${activeFilterCount})` : ''}</button></div><div className="task-filters"><label>搜索<input value={filters.query} onChange={(e) => update('query', e.target.value)} placeholder="文件名、任务或业务 ID" /></label><label>状态<select value={filters.status} onChange={(e) => update('status', e.target.value)}><option value="">全部</option>{Object.entries(statusLabels).map(([value,label]) => <option value={value} key={value}>{label}</option>)}</select></label><button className="filters-toggle" type="button" aria-expanded={advancedOpen} aria-controls="advanced-filters" onClick={() => setAdvancedOpen((open) => !open)}><span aria-hidden="true">{advancedOpen ? '▴' : '▾'}</span> {advancedOpen ? '收起高级筛选' : '更多筛选'}{advancedFilterCount ? ` (${advancedFilterCount})` : ''}</button><div id="advanced-filters" className={`filter-advanced ${advancedOpen ? 'open' : ''}`}><label>文件类型<input value={filters.fileType} onChange={(e) => update('fileType', e.target.value)} placeholder="pdf" /></label><label>Provider<input value={filters.provider} onChange={(e) => update('provider', e.target.value)} /></label><label>错误码<input value={filters.errorCode} onChange={(e) => update('errorCode', e.target.value)} /></label><label>开始日期<input type="datetime-local" value={filters.createdAfter} onChange={(e) => update('createdAfter', e.target.value)} /></label><label>结束日期<input type="datetime-local" value={filters.createdBefore} onChange={(e) => update('createdBefore', e.target.value)} /></label></div></div>{recent.length ? <div className="recent"><h3>任务历史</h3>{recent.map((item) => <button key={item.task_id} onClick={() => open(item)}><span><strong>{taskFilename(item)}</strong><small>{formatDate(item.created_at)} · {item.task_id.slice(0, 13)}…</small></span><em className={`badge ${item.status}`}>{statusLabels[item.status]}</em></button>)}{nextCursor && <button className="load-more" type="button" onClick={loadMore}>加载更多</button>}</div> : <div className="empty"><div className="empty-mark">✦</div><h3>没有符合条件的任务</h3><p>调整筛选条件或上传新文件。</p></div>}</div>
+  const filterNames: Record<keyof Filters, string> = {query: "搜索", status: "状态", fileType: "文件类型", provider: "Provider", errorCode: "错误码", createdAfter: "开始日期", createdBefore: "结束日期"}
+  return <div className="task-center">
+    <div className="task-center-heading"><div><h2>任务记录</h2><p className="section-description">选择一项任务，查看解析结果。</p></div><button className="clear-filters" type="button" disabled={!activeFilterCount} onClick={() => setFilters(emptyFilters)}><span aria-hidden="true">×</span> 清除筛选{activeFilterCount ? ` (${activeFilterCount})` : ""}</button></div>
+    <div className="task-filters">
+      <label>搜索<input value={filters.query} onChange={(e) => update("query", e.target.value)} placeholder="文件名、任务或业务 ID" /></label>
+      <label>状态<ServiceSelect label="状态" value={filters.status} onValueChange={(next) => update("status", next)} options={[{value: "", label: "全部"}, ...Object.entries(statusLabels).map(([value, label]) => ({value, label}))]} /></label>
+      <button className="filters-toggle" type="button" aria-expanded={advancedOpen} aria-controls="advanced-filters" onClick={() => setAdvancedOpen((value) => !value)}>{advancedOpen ? "收起高级筛选" : "更多筛选"}{advancedFilterCount ? ` (${advancedFilterCount})` : ""}</button>
+      <div id="advanced-filters" className={`filter-advanced ${advancedOpen ? "open" : ""}`}>
+        <label>文件类型<input value={filters.fileType} onChange={(e) => update("fileType", e.target.value)} placeholder="pdf" /></label>
+        <label>Provider<input value={filters.provider} onChange={(e) => update("provider", e.target.value)} /></label>
+        <label>错误码<input value={filters.errorCode} onChange={(e) => update("errorCode", e.target.value)} /></label>
+        <label>开始日期<input type="datetime-local" value={filters.createdAfter} onChange={(e) => update("createdAfter", e.target.value)} /></label>
+        <label>结束日期<input type="datetime-local" value={filters.createdBefore} onChange={(e) => update("createdBefore", e.target.value)} /></label>
+      </div>
+    </div>
+    {activeFilterCount > 0 && <div className="active-filter-tags" aria-label="当前筛选">{(Object.entries(filters) as [keyof Filters, string][]).filter(([, value]) => value).map(([key, value]) => <button type="button" key={key} onClick={() => update(key, "")} aria-label={`移除${filterNames[key]}筛选`}>{filterNames[key]} {key === "status" ? statusLabels[value as TaskStatus] || value : value}<span aria-hidden="true">×</span></button>)}</div>}
+    {loading && recent.length === 0 ? <div className="empty" role="status">正在读取任务记录…</div> : loadError && recent.length === 0 ? <div className="failure" role="alert"><strong>任务记录暂时无法读取</strong><p>{loadError}</p><button type="button" onClick={() => setFilters({...filters})}>重新读取</button></div> : recent.length ? <div className="recent"><div className="task-list-labels" aria-hidden="true"><span>文件</span><span>任务状态</span><span>操作</span></div>{recent.map((item) => <button className="task-row" key={item.task_id} onClick={() => open(item)}>
+      <span className="file-symbol" aria-hidden="true">{taskFilename(item).split(".").at(-1)?.slice(0, 4).toUpperCase() || "FILE"}</span>
+      <span className="task-row-copy"><strong>{taskFilename(item)}</strong><small><time dateTime={item.created_at}>{formatDate(item.created_at)}</time><span className="task-row-id">{item.task_id.slice(0, 13)}…</span></small></span>
+      <span className="task-row-status"><em className={`badge ${item.status}`}>{statusLabels[item.status]}</em></span><span className="task-row-open" aria-hidden="true">查看</span>
+    </button>)}{nextCursor && <button className="load-more" onClick={loadMore}>加载更多</button>}</div> : <div className="empty"><div className="empty-icon" aria-hidden="true">⌕</div><h3>没有符合条件的任务</h3><p>调整筛选条件或上传新文件。</p></div>}
+  </div>
 }
 
 export function TaskView({ task, headingRef, events, document, fileId, plans, tables, representations, artifacts, activeTab, setActiveTab, onCancel, onRetry, onDelete, backToList }: { task: Task; headingRef: { current: HTMLHeadingElement | null }; events: TaskEvent[]; document?: Json; fileId?: string; plans: Json[]; tables: Json[]; representations: Json; artifacts: Artifact[]; activeTab: string; setActiveTab: (tab: never) => void; onCancel: () => void; onRetry: () => void; onDelete: () => void; backToList: () => void }) {
@@ -340,11 +395,12 @@ export function TaskView({ task, headingRef, events, document, fileId, plans, ta
   const onTabKey = (event: KeyboardEvent<HTMLElement>) => { const keys = ['ArrowLeft','ArrowRight','Home','End']; if (!keys.includes(event.key)) return; event.preventDefault(); const current = tabs.findIndex(([key]) => key === activeTab); const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length; setActiveTab(tabs[next][0] as never); (event.currentTarget.querySelectorAll('button')[next] as HTMLButtonElement)?.focus() }
   const selectTab = (key: string) => { setActiveTab(key as never); const url = new URL(window.location.href); if (key === 'overview') url.searchParams.delete('tab'); else url.searchParams.set('tab', key); window.history.replaceState({}, '', url) }
   const visibleEvents = terminal.has(task.status) && !timelineExpanded && events.length > 3 ? events.slice(-3).reverse() : events
-  const primaryAction = artifactCount ? { label: `查看产物 ${artifactCount}`, action: () => setActiveTab('artifacts' as never) } : task.status === 'partial' ? { label: '查看可用结果', action: () => setActiveTab('overview' as never) } : terminal.has(task.status) ? { label: '重试任务', action: onRetry } : null
+  const primaryAction = hasOcrOverlay(document, artifacts) ? { label: '进入 OCR 校对', action: () => setActiveTab('ocr' as never) } : artifactCount ? { label: `查看产物 ${artifactCount}`, action: () => setActiveTab('artifacts' as never) } : task.status === 'partial' ? { label: '查看可用结果', action: () => setActiveTab('overview' as never) } : terminal.has(task.status) ? { label: '重试任务', action: onRetry } : null
   return <><span className="sr-only" role="status" aria-live="polite">任务状态：{statusLabels[task.status]}</span><div className="task-detail-toolbar"><button className="back-to-list" type="button" onClick={backToList}>← 返回任务列表</button><div className="task-actions">{primaryAction && <button className="task-primary-action" type="button" onClick={primaryAction.action}>{primaryAction.label}</button>}{!terminal.has(task.status) && <button type="button" onClick={onCancel}>取消任务</button>}{terminal.has(task.status) && <button type="button" onClick={onRetry}>重试</button>}{terminal.has(task.status) && <button type="button" onClick={onDelete}>删除</button>}</div></div><div className="task-heading"><div><p className="eyebrow">任务 {task.task_id}</p><h2 ref={headingRef} tabIndex={-1}>{statusLabels[task.status]}</h2><p className="task-file-name">{taskFilename(task)}</p><p className="task-subline">{task.data_id ? `业务标识：${task.data_id} · ` : `创建于 ${formatDate(task.created_at)} · `}<strong>{durationLabel} {duration}</strong></p></div></div>
-   <span className="sr-only" role="status" aria-live="polite">{events.length ? `最新事件：${events.at(-1)?.message || events.at(-1)?.type}` : ''}</span><section className="timeline-wrap"><div className="timeline-heading"><div><strong>执行过程</strong><span>{events.length ? `${events.length} 个事件` : '正在读取事件'}</span></div>{terminal.has(task.status) && events.length > 3 && <button type="button" onClick={() => setTimelineExpanded((expanded) => !expanded)}>{timelineExpanded ? '收起事件' : `展开全部 ${events.length} 个事件`}</button>}</div><div className="timeline" tabIndex={0} role="region" aria-label="任务执行时间线">{visibleEvents.length ? visibleEvents.map((event, index) => <Timeline key={event.sequence} label={`${formatDate(event.at)} · ${event.message || event.type}`} state={index === visibleEvents.length - 1 && !terminal.has(task.status) ? 'current' : 'done'} />) : <Timeline label="正在读取任务时间线" state="current" />}</div></section>
-  {plans.length > 0 && <div className="plan-card"><p className="card-label">自动计划 · RULE-BASED</p>{plans.map((step, index) => <div className="plan-step" key={String(step.step_id)}><b>{index + 1}</b><div><strong>{String(step.skill_name)}</strong><p>{String(step.reason)}</p></div><span className={`badge ${String(step.status)}`}>{stepLabel(String(step.status))}</span></div>)}</div>}
-  {(['failed','partial','cancelled','interrupted'] as TaskStatus[]).includes(task.status) && <div className="failure" role="status"><strong>{task.status === 'failed' ? '任务未完成' : task.status === 'partial' ? '任务部分完成' : task.status === 'cancelled' ? '任务已取消' : '任务被服务重启中断'}</strong><p>{String(task.error?.message || (task.result?.error as Json | undefined)?.message || (task.status === 'partial' ? '部分内容可用，请查看 warning 和产物。' : '可以重试任务或查看执行详情。'))}</p></div>}
+   <span className="sr-only" role="status" aria-live="polite">{events.length ? `最新事件：${events.at(-1)?.message || events.at(-1)?.type}` : ''}</span><details className="execution-disclosure" open={!terminal.has(task.status)}><summary>执行过程与解析步骤</summary><section className="timeline-wrap"><div className="timeline-heading"><div><strong>执行过程</strong><span>{events.length ? `${events.length} 个事件` : '正在读取事件'}</span></div>{terminal.has(task.status) && events.length > 3 && <button type="button" onClick={() => setTimelineExpanded((expanded) => !expanded)}>{timelineExpanded ? '收起事件' : `展开全部 ${events.length} 个事件`}</button>}</div><div className="timeline" tabIndex={0} role="region" aria-label="任务执行时间线">{visibleEvents.length ? visibleEvents.map((event, index) => <Timeline key={event.sequence} label={`${formatDate(event.at)} · ${event.message || event.type}`} state={index === visibleEvents.length - 1 && !terminal.has(task.status) ? 'current' : 'done'} />) : <Timeline label="正在读取任务时间线" state="current" />}</div></section>
+  {plans.length > 0 && <div className="plan-card"><p className="card-label">解析步骤</p>{plans.map((step, index) => <div className="plan-step" key={String(step.step_id)}><b>{index + 1}</b><div><strong>{String(step.skill_name)}</strong><p>{String(step.reason)}</p></div><span className={`badge ${String(step.status)}`}>{stepLabel(String(step.status))}</span></div>)}</div>}
+  </details>
+   {(['failed','partial','cancelled','interrupted'] as TaskStatus[]).includes(task.status) && <div className="failure" role="status"><strong>{task.status === 'failed' ? '任务未完成' : task.status === 'partial' ? '任务部分完成' : task.status === 'cancelled' ? '任务已取消' : '任务被服务重启中断'}</strong><p>{String(task.error?.message || (task.result?.error as Json | undefined)?.message || (task.status === 'partial' ? '部分内容可用，请查看警告和产物。' : '可以重试任务或查看执行详情。'))}</p></div>}
   <ResultAccess task={task} document={document} />
   <nav className="tabs" role="tablist" aria-label="解析结果视图" onKeyDown={onTabKey}>{tabs.map(([key, label]) => <button key={key} id={`tab-${key}`} role="tab" tabIndex={activeTab === key ? 0 : -1} aria-selected={activeTab === key} aria-controls="result-panel" className={activeTab === key ? 'active' : ''} onClick={() => selectTab(key)}>{label}</button>)}</nav>
   <div id="result-panel" role="tabpanel" tabIndex={0} aria-labelledby={`tab-${activeTab}`}><ResultTab tab={activeTab} task={task} document={document} fileId={fileId} tables={tables} representations={representations} artifacts={artifacts} onShowArtifacts={() => selectTab('artifacts')} /></div>
@@ -479,7 +535,7 @@ export function ResultUnits({ manifestUrl, taskId }: { manifestUrl: string; task
       .catch((reason) => { if (!controller.signal.aborted) setError(errorMessage(reason)) })
     return () => controller.abort()
   }, [expanded, manifestUrl, retry])
-  return <section className="result-units"><button type="button" className="result-unit-toggle" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>{expanded ? '收起内容单元' : '按内容单元查看'}</button>{expanded && <div className="result-unit-body"><div aria-live="polite">{error ? <><span role="alert">目录读取失败：{error}</span><button type="button" onClick={() => setRetry((value) => value + 1)}>重试目录</button></> : !manifest ? '正在读取内容目录…' : !manifest.units.length ? '当前结果没有可分页的内容单元，可下载完整结果。' : null}</div>{manifest && manifest.units.length > 0 && <><label>内容单元<select value={selected} onChange={(event) => setSelected(event.target.value)}>{manifest.units.map((unit) => <option key={unit.unit_id} value={unit.unit_id}>{unit.label || unit.kind}（{new Intl.NumberFormat('zh-CN').format(unit.record_count)} 条）</option>)}</select></label>{selected && <ResultUnitRecords key={selected} taskId={taskId} unitId={selected} />}</>}</div>}</section>
+  return <section className="result-units"><button type="button" className="result-unit-toggle" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>{expanded ? '收起内容单元' : '按内容单元查看'}</button>{expanded && <div className="result-unit-body"><div aria-live="polite">{error ? <><span role="alert">目录读取失败：{error}</span><button type="button" onClick={() => setRetry((value) => value + 1)}>重试目录</button></> : !manifest ? '正在读取内容目录…' : !manifest.units.length ? '当前结果没有可分页的内容单元，可下载完整结果。' : null}</div>{manifest && manifest.units.length > 0 && <><label>内容单元<ServiceSelect label="内容单元" value={selected} onValueChange={setSelected} options={manifest.units.map((unit) => ({value: unit.unit_id, label: `${unit.label || unit.kind}（${new Intl.NumberFormat('zh-CN').format(unit.record_count)} 条）`}))} /></label>{selected && <ResultUnitRecords key={selected} taskId={taskId} unitId={selected} />}</>}</div>}</section>
 }
 function ResultUnitRecords({ taskId, unitId }: { taskId: string; unitId: string }) {
   const [offsets, setOffsets] = useState([0])
@@ -571,7 +627,7 @@ export function OcrProofing({ document, taskId, artifacts = [] }: { document?: J
  const rect = (bbox: unknown) => { const values = (bbox as unknown[]).map(Number); const xs = values.filter((_, index) => index % 2 === 0); const ys = values.filter((_, index) => index % 2 === 1); const left = Math.min(...xs); const top = Math.min(...ys); const boxHeight = Math.max(...ys) - top; return { left: `${left / width * 100}%`, top: `${top / height * 100}%`, width: `${(Math.max(...xs) - left) / width * 100}%`, height: `${boxHeight / height * 100}%`, '--ocr-font-ratio': `${Math.max(0.55, Math.min(0.94, boxHeight / 42))}` } as CSSProperties }
  const selectBlock = (index: number) => setSelected(index)
  const changePage = (index: number) => { setPageIndex(index); setSelected(null) }
- return <section className="ocr-proofing"><header><div><p>OCR PROOFING</p><h3>版面识别校对</h3><span>{blocks.filter((block) => block.kind !== 'image').length} 个文本块、{blocks.filter((block) => block.kind === 'image').length} 个图片块 · 左右版面共用页面坐标</span></div><button type="button" onClick={() => setVisible((value) => !value)}>{visible ? '隐藏标注' : '显示标注'}</button></header>
+ return <section className="ocr-proofing"><header><div><h3>版面识别校对</h3><span>{blocks.filter((block) => block.kind !== 'image').length} 个文本块、{blocks.filter((block) => block.kind === 'image').length} 个图片块 · 左右版面共用页面坐标</span></div><button type="button" onClick={() => setVisible((value) => !value)}>{visible ? '隐藏标注' : '显示标注'}</button></header>
   {pages.length > 1 && <nav className="ocr-pager" aria-label="OCR 页面切换">{pages.map((item, index) => <button type="button" key={item.pageNumber} className={index === current ? 'active' : ''} aria-current={index === current ? 'page' : undefined} onClick={() => changePage(index)}>第 {item.pageNumber} 页</button>)}</nav>}
   <div className="ocr-comparison"><section className="ocr-pane"><div className="ocr-pane-heading"><strong>原始图像</strong><span>OCR 框选</span></div><div className="ocr-canvas">{missingPreview ? <NoContent text="该页没有可用的预览图，仅显示识别版面。" /> : stage ? <NoContent text="该页缺少尺寸信息，无法对齐坐标。" /> : <div className="ocr-image-stage" style={{ aspectRatio: `${width} / ${height}` }}><img src={imageUrl} alt={`${sourceLabel} OCR 校对`} />{visible && <div className="ocr-overlay" aria-label="OCR 图文坐标标注">{blocks.map((block, index) => <button type="button" key={index} className={selected === index ? 'selected' : ''} style={rect(block.bbox)} onClick={() => selectBlock(index)} aria-label={`${block.kind === 'image' ? '图片块' : '文本块'} ${index + 1}：${String(block.text || (block.metadata as Json | undefined)?.filename || '')}`}><span>{index + 1}</span></button>)}</div>}</div>}</div></section><section className="ocr-pane"><div className="ocr-pane-heading"><strong>识别版面</strong><span>可视化重建</span></div><div className="ocr-layout-canvas">{stage ? <NoContent text="该页缺少尺寸信息，无法重建版面。" /> : <OcrLayoutCanvas blocks={blocks} width={width} height={height} selected={selected} onSelect={selectBlock} taskId={taskId} document={document} artifacts={artifacts} />}</div></section></div>
   {selected !== null && <aside className="ocr-selection"><span>{blocks[selected]?.kind === 'image' ? '图片块' : '文本块'} {selected + 1}</span><strong>{String(blocks[selected]?.text || (blocks[selected]?.metadata as Json | undefined)?.filename || '')}</strong><small>置信度：{Number((blocks[selected]?.metadata as Json | undefined)?.confidence || 0).toFixed(3)}</small></aside>}</section>

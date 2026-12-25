@@ -11,6 +11,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@radix-ui/react-select": "^2.4.4",
     "@vitejs/plugin-react": "latest",
     "react": "latest",
     "react-dom": "latest",

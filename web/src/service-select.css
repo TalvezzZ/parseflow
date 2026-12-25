@@ -1,0 +1,102 @@
+/* The portal lives outside workbench cards, avoiding overflow clipping. */
+:root {
+  --select-surface: #fff;
+  --select-ink: #19313c;
+  --select-brand: #0d596b;
+  --select-border: #b8ced6;
+  --select-active: #eaf5f6;
+  --select-disabled: #657982;
+  --layer-select: 40;
+}
+.service-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--select-border);
+  border-radius: 8px;
+  color: var(--select-ink);
+  background: var(--select-surface);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  text-align: left;
+  cursor: pointer;
+}
+.service-select-trigger > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.service-select-trigger:hover:not([disabled]),
+.service-select-trigger[data-state="open"] { border-color: var(--select-brand); }
+.service-select-trigger:focus-visible {
+  outline: 2px solid var(--select-brand);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+.service-select-trigger:disabled { cursor: not-allowed; color: var(--select-disabled); background: #f2f6f7; }
+.service-select-arrow { display: grid; place-items: center; flex: 0 0 16px; width: 16px; font-size: 16px; line-height: 16px; }
+.service-select-panel {
+  z-index: var(--layer-select);
+  width: max(var(--radix-select-trigger-width), 180px);
+  max-width: calc(100vw - 24px);
+  max-height: min(320px, var(--radix-select-content-available-height));
+  overflow: hidden;
+  padding: 5px;
+  border: 1px solid var(--select-border);
+  border-radius: 10px;
+  background: var(--select-surface);
+  color: var(--select-ink);
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
+  font-size: 14px;
+  box-shadow: 0 8px 24px rgb(25 49 60 / 12%);
+}
+.service-select-options { max-height: 300px; overscroll-behavior: contain; }
+.service-select-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 9px 36px 9px 12px;
+  border-radius: 6px;
+  line-height: 20px;
+  cursor: default;
+  user-select: none;
+  outline: none;
+}
+.service-select-option > span:first-child {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.service-select-option[data-state="checked"] { color: var(--select-brand); background: #f1f8f9; font-weight: 600; }
+.service-select-option[data-highlighted] { color: var(--select-brand); background: var(--select-active); box-shadow: inset 2px 0 var(--select-brand); }
+.service-select-option[data-disabled] { color: var(--select-disabled); opacity: .75; cursor: not-allowed; }
+.service-select-check { position: absolute; right: 12px; width: 16px; text-align: center; }
+.service-select-scroll { display: grid; place-items: center; height: 24px; color: var(--select-brand); background: var(--select-surface); }
+.media-options-grid .service-select-trigger { margin-top: 5px; }
+.result-unit-body .service-select-trigger { margin-top: 8px; }
+.service-workspace .task-filters .service-select-trigger { height: 44px; }
+.service-workspace .empty p { color: #526b76; }
+.service-select-options:focus-visible { outline: 2px solid var(--select-brand); outline-offset: -2px; }
+.service-workspace label .service-select-trigger > span {
+  margin: 0;
+  color: inherit;
+  font-size: 14px;
+  font-weight: inherit;
+}
+.service-select-trigger:focus { box-shadow: none; }
+@media (pointer: coarse), (max-width: 640px) {
+  .service-select-option { min-height: 44px; padding-block: 12px; }
+}
