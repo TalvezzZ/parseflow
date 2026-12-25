@@ -112,6 +112,23 @@ Scanned/image-based PDFs continue to follow the OCR routing policy. PyMuPDF extr
 
 ParseFlow starts without these optional tools, but the associated conversion or media workflows will report that the provider is unavailable.
 
+### OCR / layout concurrent inference (working tree)
+
+PP-OCR and PP-DocLayout-M use separate lazy pools of independent predictors. Each instance has one exclusive lease through complete generator/result consumption; requests do not call the same predictor simultaneously. PDF pages are submitted through a bounded window and merged in source order. Rendering stays on its producer thread; pending images are copied before the renderer can delete them.
+
+```dotenv
+OCR_MODEL_CONCURRENCY=8
+OCR_PAGE_CONCURRENCY=8
+OCR_CPU_THREADS=2
+TASK_MAX_CONCURRENT_EXECUTIONS=8
+```
+
+Use 4 for the first two values to reduce instance count, and set the task execution slots high enough for the desired number of separate image uploads. Explicit existing deployment overrides (for example task slots=2) remain effective. Instances are created on demand and reused, so first-use initialization is sequential while warmed instances infer independently. The task slot default increase applies to all task types; size it with the deployment's total workload, not OCR alone. Media retains its own concurrency cap.
+
+On this 8-logical-CPU / 16 GiB Apple Silicon machine, eight generated 1000×500 text images completed correctly with actual inference-lease peaks of 8 in both OCR and layout, about 24.7 seconds measured inference and 2.37 GiB process peak RSS after prewarming eight instances per kind. This is a correctness/concurrency smoke, not an 8× throughput claim or a bound for high-resolution scans. Model files were cached; runtime selected PP-OCRv6_medium_det/rec and PP-DocLayout-M. See [design and validation](docs/ocr-concurrency.md) and opt-in `python -m scripts.benchmark_ocr_concurrency --concurrency 8 --layout`.
+
+Cancellation stops new page submissions and model-pool waits, then joins active native inference before input/artifact cleanup. A running native Paddle call cannot be forcibly interrupted by these threads; cancellation/shutdown may wait for that call. Failed inference instances are discarded and replaced lazily. Pools close on clean application shutdown. No formula or visual-language model is added by this change.
+
 ### Enable local OCR for scanned PDFs and images
 
 Install the optional local OCR group once (it includes the local CPU `paddlepaddle` inference engine, PaddleOCR, and PDF rendering support):

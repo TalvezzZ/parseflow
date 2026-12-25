@@ -10,8 +10,8 @@ server {
     uwsgi_temp_path /tmp/nginx-uwsgi;
     scgi_temp_path /tmp/nginx-scgi;
 
-    # Keep this aligned with FILE_MAX_SIZE_MB in the API service.
-    client_max_body_size 110m;
+    # Allow 500 MiB videos plus multipart overhead; the API enforces per-type limits.
+    client_max_body_size 510m;
 
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options DENY always;

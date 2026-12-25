@@ -4,12 +4,15 @@
 
 ## 部署边界与配置
 
-默认 Docker 资源限制为 2 CPU、4 GiB 内存；默认任务执行并发为 2，等待队列最多 100 个任务。队列满时解析提交会返回 HTTP 429。调整并发前先按下方步骤做压测，不要把 Worker 数直接当作吞吐承诺。
+默认Docker资源限制为2 CPU、4 GiB内存；当前代码任务执行并发默认8，等待队列最多100。本节示例显式设置较保守的2任务/2模型实例，适用于受限容器起步；要体验4–8路图片处理，必须同时调整任务槽与OCR实例池，并在目标CPU/内存约束下实测。队列满返回HTTP429。Worker数或模型实例数不等于吞吐倍数。
 
 关键配置：
 
 ```dotenv
 TASK_MAX_CONCURRENT_EXECUTIONS=2
+OCR_MODEL_CONCURRENCY=2
+OCR_PAGE_CONCURRENCY=2
+OCR_CPU_THREADS=1
 TASK_QUEUE_MAX_SIZE=100
 TASK_DEFAULT_TIMEOUT_SECONDS=1800
 TASK_SHUTDOWN_GRACE_SECONDS=30

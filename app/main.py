@@ -449,6 +449,8 @@ async def lifespan(_: FastAPI):
             await task_manager.stop()
     finally:
         if task_manager.shutdown_complete:
+            from app.skills.inference_pool import close_model_pools
+            await asyncio.to_thread(close_model_pools)
             data_directory_lock.release()
 
 

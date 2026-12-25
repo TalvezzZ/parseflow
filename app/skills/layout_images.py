@@ -2,8 +2,7 @@
 
 Only Paddle LayoutDetection is used; no table/formula recognizer or VLM is loaded.
 An extractor belongs to one document request. Model objects are shared lazily, but
-inference and result consumption are serialized because predictors are not assumed
-thread-safe. Paddle is never imported just by importing this module.
+each model instance is leased exclusively while inference results are consumed. Paddle is never imported just by importing this module.
 """
 from __future__ import annotations
 
@@ -14,7 +13,6 @@ import math
 import os
 import tempfile
 import threading
-from collections import OrderedDict
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
@@ -22,11 +20,9 @@ from typing import Any, Callable
 from PIL import Image
 
 from app.documents.models import DocumentBlock
+from app.skills.inference_pool import InferenceCancelled, ModelPool, get_model_pool
 
 
-_MODEL_LOCK = threading.RLock()
-_MODEL_CACHE: OrderedDict[tuple[str, str], Any] = OrderedDict()
-_MAX_MODEL_ENTRIES = 2
 _MAX_RESULT_JSON_BYTES = 4 * 1024 * 1024
 # Exact class aliases only: figure_caption/header_image/etc must not match.
 _IMAGE_LABELS = frozenset({"image", "images", "picture", "pictures", "figure", "figures", "chart", "charts"})
@@ -58,7 +54,10 @@ class LayoutImageExtractor:
 
     def __init__(self, device: str = "cpu", model_name: str = "PP-DocLayout-M", threshold: float = .5,
                  max_total_bytes: int = 50 * 1024 * 1024,
-                 max_pixels: int = 20_000_000, detector_factory: Callable[[], Any] | None = None):
+                 max_pixels: int = 20_000_000, detector_factory: Callable[[], Any] | None = None,
+                 model_concurrency: int = 8, cpu_threads: int = 2,
+                 enable_mkldnn: bool = False,
+                 cancel: Callable[[], bool] | None = None, model_pool: ModelPool | None = None):
         if not isinstance(device, str) or not device.strip() or not isinstance(model_name, str) or not model_name.strip():
             raise ValueError("device and model_name must be nonempty strings")
         if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or not 0 <= threshold <= 1:
@@ -68,49 +67,48 @@ class LayoutImageExtractor:
                 raise ValueError(f"{name} must be {'positive' if name == 'max_pixels' else 'nonnegative'} integer")
         if detector_factory is not None and not callable(detector_factory):
             raise ValueError("detector_factory must be callable")
+        for name, value in (("model_concurrency", model_concurrency), ("cpu_threads", cpu_threads)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if cancel is not None and not callable(cancel):
+            raise ValueError("cancel must be callable")
         self.device, self.model_name, self.threshold = device, model_name, float(threshold)
         self.max_total_bytes, self.max_pixels = max_total_bytes, max_pixels
-        self._factory = detector_factory
-        self._detector = None
         self._initialization_failure: str | None = None
+        self._initialization_lock = threading.Lock()
         self._lock = threading.RLock()
+        self.cancel = cancel
         self._image_count = 0
         self._total_bytes = 0
         self._page_boxes: dict[int, list[tuple[int, int, int, int]]] = {}
         self._page_counts: dict[int, int] = {}
 
-    def _get_detector(self):
-        # Called only while _MODEL_LOCK is held. A failed request retries only
-        # when a new document extractor is created; failures are never global.
-        if self._initialization_failure is not None:
-            raise RuntimeError(self._initialization_failure)
-        try:
-            return self._initialize_detector()
-        except Exception as exc:
-            self._initialization_failure = f"{type(exc).__name__}: {str(exc)[:300]}"
-            raise
-
-    def _initialize_detector(self):
-        if self._factory is not None:
-            if self._detector is None:
-                self._detector = self._factory()
-            return self._detector
-        key = self.device, self.model_name
-        if key in _MODEL_CACHE:
-            _MODEL_CACHE.move_to_end(key)
-            return _MODEL_CACHE[key]
-        from paddleocr import LayoutDetection
-        detector = LayoutDetection(model_name=self.model_name, device=self.device)
-        _MODEL_CACHE[key] = detector
-        while len(_MODEL_CACHE) > _MAX_MODEL_ENTRIES:
-            _, previous = _MODEL_CACHE.popitem(last=False)
-            close = getattr(previous, "close", None)
-            if callable(close):
+        def build_injected_detector():
+            # Injected factories may return a singleton, so their pool has capacity 1.
+            with self._initialization_lock:
+                if self._initialization_failure is not None:
+                    raise RuntimeError(self._initialization_failure)
                 try:
-                    close()
-                except Exception:
-                    pass
-        return detector
+                    return detector_factory()
+                except Exception as exc:
+                    self._initialization_failure = f"{type(exc).__name__}: {str(exc)[:300]}"
+                    raise
+
+        def build_detector():
+            from paddleocr import LayoutDetection
+            return LayoutDetection(model_name=model_name, device=device, cpu_threads=cpu_threads, enable_mkldnn=enable_mkldnn)
+
+        if model_pool is not None:
+            self._pool = model_pool
+        elif detector_factory is not None:
+            self._pool = ModelPool(build_injected_detector, capacity=1)
+        else:
+            key = ("layout", device, model_name, cpu_threads, model_concurrency, enable_mkldnn)
+            self._pool = get_model_pool(key, build_detector, capacity=model_concurrency)
+
+    def _check_cancel(self):
+        if self.cancel is not None and self.cancel():
+            raise InferenceCancelled("版面图片提取已取消")
 
     @staticmethod
     def _mapping(result: Any) -> Mapping:
@@ -206,74 +204,132 @@ class LayoutImageExtractor:
     def extract(self, image_path: Path, artifact_dir: Path, page_number: int) -> tuple[list[dict], list[DocumentBlock], list[str]]:
         if isinstance(page_number, bool) or not isinstance(page_number, int) or page_number < 1:
             raise ValueError("page_number must be a positive integer")
-        with self._lock:
-            return self._extract(Path(image_path), Path(artifact_dir), page_number)
+        self._check_cancel()
+        return self._extract(Path(image_path), Path(artifact_dir), page_number)
 
     def _extract(self, image_path: Path, artifact_dir: Path, page_number: int):
         items, blocks, warnings = [], [], []
-        if self._total_bytes >= self.max_total_bytes:
-            return items, blocks, ["layout_image_bytes_limit: 图片提取已达到文档字节预算，后续图片已跳过"]
+        with self._lock:
+            if self._total_bytes >= self.max_total_bytes:
+                return items, blocks, ["layout_image_bytes_limit: 图片提取已达到文档字节预算，后续图片已跳过"]
         try:
             with Image.open(image_path) as image:
                 width, height = image.size
                 if width * height > self.max_pixels:
                     return items, blocks, [f"layout_image_pixel_limit: 第{page_number}页超过{self.max_pixels}像素预算，已跳过图片提取"]
                 # Check dimensions before either pixel decode or inference.
-                with _MODEL_LOCK:
-                    detector = self._get_detector()
+                self._check_cancel()
+                with self._initialization_lock:
+                    if self._initialization_failure:
+                        raise RuntimeError(self._initialization_failure)
+                lease = self._pool.lease(self.cancel)
+                try:
+                    detector = lease.__enter__()
+                except InferenceCancelled:
+                    raise
+                except Exception as exc:
+                    with self._initialization_lock:
+                        self._initialization_failure = f"{type(exc).__name__}: {str(exc)[:300]}"
+                    raise
+                try:
+                    self._check_cancel()
                     candidates = self._boxes(detector, image_path, width, height, warnings)
-                kept = []
-                previous = self._page_boxes.get(page_number, [])
-                for score, bounds, label in sorted(candidates, key=lambda item: (-item[0], item[1])):
-                    if any(_iou(bounds, other) > .85 for other in previous) or any(_iou(bounds, other[1]) > .85 for other in kept):
-                        continue
-                    kept.append((score, bounds, label))
-                for score, bounds, label in sorted(kept, key=lambda item: (item[1][1], item[1][0], -item[0])):
-                    remaining = self.max_total_bytes - self._total_bytes
-                    try:
-                        with image.crop(bounds) as crop:
-                            if crop.mode not in {"RGB", "RGBA", "L", "LA", "P", "1"}:
-                                converted = crop.convert("RGB")
-                            else:
-                                converted = None
-                            try:
-                                with _LimitedBuffer(remaining) as buffer:
-                                    (converted or crop).save(buffer, format="PNG")
-                                    encoded = buffer.getvalue()
-                            finally:
-                                if converted is not None:
-                                    converted.close()
-                    except _CropBudgetExceeded:
-                        warnings.append("layout_image_bytes_limit: 图片超过剩余文档字节预算，已跳过该图片")
-                        continue
-                    directory = self._image_directory(artifact_dir)
-                    number = self._page_counts.get(page_number, 0) + 1
-                    filename = f"page{page_number:04d}-image{number:04d}.png"
-                    destination = directory / filename
-                    temporary = None
-                    try:
-                        with tempfile.NamedTemporaryFile(prefix=".layout-", suffix=".tmp", dir=directory, delete=False) as handle:
-                            temporary = Path(handle.name)
-                            handle.write(encoded)
-                            handle.flush()
-                            os.fsync(handle.fileno())
-                        # Atomic no-clobber publication: an existing result is never overwritten.
-                        os.link(temporary, destination)
-                    finally:
-                        if temporary is not None:
-                            temporary.unlink(missing_ok=True)
-                    item = {"filename": filename, "relative_path": f"images/{filename}", "path": str(destination),
-                            "page_number": page_number, "bbox": list(bounds), "coordinate_system": "page_pixels",
-                            "source": "layout_crop", "layout_label": label, "confidence": score,
-                            "width": bounds[2] - bounds[0], "height": bounds[3] - bounds[1],
-                            "size_bytes": len(encoded), "sha256": hashlib.sha256(encoded).hexdigest()}
-                    items.append(item)
-                    blocks.append(DocumentBlock(kind="image", page_number=page_number, bbox=list(bounds), metadata=item.copy()))
-                    self._image_count += 1
-                    self._total_bytes += len(encoded)
-                    self._page_counts[page_number] = number
-                    self._page_boxes.setdefault(page_number, []).append(bounds)
+                except BaseException as exc:
+                    lease.__exit__(type(exc), exc, exc.__traceback__)
+                    raise
+                else:
+                    lease.__exit__(None, None, None)
+                self._check_cancel()
+                # Protect shared document crop budget, numbering and deduplication.
+                with self._lock:
+                    return self._write_crops(image, candidates, artifact_dir, page_number, warnings)
+        except InferenceCancelled:
+            raise
         except Exception as exc:
             detail = str(exc).replace("\n", " ")[:300]
             warnings.append(f"layout_image_extraction_failed: 第{page_number}页图片提取失败；可保留文字OCR结果。请检查PaddleOCR/PaddleX版面检测依赖及模型{self.model_name}是否可用：{type(exc).__name__}: {detail}")
+        return items, blocks, warnings
+
+    def _write_crops(self, image, candidates, artifact_dir, page_number, warnings):
+        # The caller holds the document lock, so rollback never removes another
+        # page's output or interferes with its counters.
+        items, blocks = [], []
+        old_count, old_bytes = self._image_count, self._total_bytes
+        old_page_count = self._page_counts.get(page_number)
+        old_boxes = list(self._page_boxes.get(page_number, []))
+        try:
+            return self._write_crops_impl(image, candidates, artifact_dir, page_number, warnings, items, blocks)
+        except InferenceCancelled:
+            for item in items:
+                Path(item["path"]).unlink(missing_ok=True)
+            self._image_count, self._total_bytes = old_count, old_bytes
+            if old_page_count is None:
+                self._page_counts.pop(page_number, None)
+            else:
+                self._page_counts[page_number] = old_page_count
+            if old_boxes:
+                self._page_boxes[page_number] = old_boxes
+            else:
+                self._page_boxes.pop(page_number, None)
+            raise
+
+    def _write_crops_impl(self, image, candidates, artifact_dir, page_number, warnings, items, blocks):
+        self._check_cancel()
+        kept = []
+        previous = self._page_boxes.get(page_number, [])
+        for score, bounds, label in sorted(candidates, key=lambda item: (-item[0], item[1])):
+            if any(_iou(bounds, other) > .85 for other in previous) or any(_iou(bounds, other[1]) > .85 for other in kept):
+                continue
+            kept.append((score, bounds, label))
+        for score, bounds, label in sorted(kept, key=lambda item: (item[1][1], item[1][0], -item[0])):
+            remaining = self.max_total_bytes - self._total_bytes
+            try:
+                with image.crop(bounds) as crop:
+                    if crop.mode not in {"RGB", "RGBA", "L", "LA", "P", "1"}:
+                        converted = crop.convert("RGB")
+                    else:
+                        converted = None
+                    try:
+                        with _LimitedBuffer(remaining) as buffer:
+                            (converted or crop).save(buffer, format="PNG")
+                            encoded = buffer.getvalue()
+                    finally:
+                        if converted is not None:
+                            converted.close()
+            except _CropBudgetExceeded:
+                warnings.append("layout_image_bytes_limit: 图片超过剩余文档字节预算，已跳过该图片")
+                continue
+            self._check_cancel()
+            directory = self._image_directory(artifact_dir)
+            number = self._page_counts.get(page_number, 0) + 1
+            filename = f"page{page_number:04d}-image{number:04d}.png"
+            destination = directory / filename
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(prefix=".layout-", suffix=".tmp", dir=directory, delete=False) as handle:
+                    temporary = Path(handle.name)
+                    handle.write(encoded)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                self._check_cancel()
+                # Atomic no-clobber publication: an existing result is never overwritten.
+                os.link(temporary, destination)
+            except OSError as exc:
+                warnings.append(f"layout_image_extraction_failed: 第{page_number}页图片保存失败：{str(exc)[:300]}")
+                break
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+            item = {"filename": filename, "relative_path": f"images/{filename}", "path": str(destination),
+                    "page_number": page_number, "bbox": list(bounds), "coordinate_system": "page_pixels",
+                    "source": "layout_crop", "layout_label": label, "confidence": score,
+                    "width": bounds[2] - bounds[0], "height": bounds[3] - bounds[1],
+                    "size_bytes": len(encoded), "sha256": hashlib.sha256(encoded).hexdigest()}
+            items.append(item)
+            blocks.append(DocumentBlock(kind="image", page_number=page_number, bbox=list(bounds), metadata=item.copy()))
+            self._image_count += 1
+            self._total_bytes += len(encoded)
+            self._page_counts[page_number] = number
+            self._page_boxes.setdefault(page_number, []).append(bounds)
+        self._check_cancel()
         return items, blocks, warnings

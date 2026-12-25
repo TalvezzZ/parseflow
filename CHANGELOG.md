@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — Word automatic list numbering
+
+- Resolve DOCX numbering definitions and materialize automatic markers in the corresponding Mammoth paragraph AST before HTML/Markdown/plain-text/block rendering. Roman and multilevel markers are retained; image/table order stays in the same paragraph flow.
+- Keep unsupported numbering formats visible via documented warning/decimal fallback. Header/footer list numbering is outside this main-body resolver.
+- Existing downstream archived comparison results are not rewritten automatically; reprocess source DOCX to regenerate numbered text/features.
+
+## Unreleased — concurrent OCR / layout inference
+
+- Reuse independent PP-OCR and PP-DocLayout-M predictors in bounded exclusive-lease pools (default capacity 8), replacing per-document OCR initialization and the global layout inference lock.
+- Process PDF pages through a bounded concurrent window while preserving page order, coordinates, crop accounting and renderer-owned temporary-file lifetimes.
+- Add `OCR_MODEL_CONCURRENCY`, `OCR_PAGE_CONCURRENCY` and `OCR_CPU_THREADS`; task execution defaults to 8 so eight separate uploads can reach the pools. Existing deployment overrides remain effective.
+- Join active native calls during cancellation before cleanup, evict unhealthy predictors, and close pools on controlled service shutdown. Native inference remains cooperatively cancellable between calls.
+- Real CPU eight-image smoke and deterministic public-upload concurrency coverage are recorded in `docs/ocr-concurrency.md`; no version/tag/push/deployment performed.
+
 ## 1.7.0 — 2026-12-03
 
 ### Image-region extraction

@@ -3,6 +3,7 @@ import json
 import mimetypes
 import shutil
 import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,12 @@ class PaddleOcrImageProvider(Provider):
         layout_threshold: float = .5,
         layout_max_total_bytes: int = 50 * 1024 * 1024,
         layout_factory: Callable[[], Any] | None = None,
+        model_concurrency: int = 8,
+        cpu_threads: int = 2,
+        enable_mkldnn: bool = False,
+        model_pool: Any | None = None,
+        process_enabled: bool = True,
+        process_concurrency: int = 1,
     ) -> None:
         self.device = device
         self.lang = lang
@@ -45,11 +52,69 @@ class PaddleOcrImageProvider(Provider):
         self.layout_threshold = layout_threshold
         self.layout_max_total_bytes = layout_max_total_bytes
         self._layout_factory = layout_factory
+        if model_concurrency < 1 or cpu_threads < 1:
+            raise ValueError("OCR model concurrency and CPU threads must be positive")
+        self.model_concurrency = model_concurrency
+        self.cpu_threads = cpu_threads
+        self.enable_mkldnn = enable_mkldnn
+        self._model_pool = model_pool
+        self._pool_lock = threading.Lock()
+        if process_concurrency < 1:
+            raise ValueError("OCR process concurrency must be positive")
+        self.process_concurrency = process_concurrency
+        self.process_enabled = process_enabled and ocr_factory is None and layout_factory is None and model_pool is None
 
     async def parse(self, context: ParseContext) -> ProviderResult:
-        return await asyncio.to_thread(self._parse_sync, context)
+        if self.process_enabled:
+            from app.skills.process_ocr import parse_in_worker
+            config = {"device": self.device, "lang": self.lang, "max_pixels": self.max_pixels,
+                      "layout_enabled": self.layout_enabled, "layout_model_name": self.layout_model_name,
+                      "layout_threshold": self.layout_threshold, "layout_max_total_bytes": self.layout_max_total_bytes,
+                      "model_concurrency": self.model_concurrency, "cpu_threads": self.cpu_threads,
+                      "enable_mkldnn": self.enable_mkldnn}
+            return await parse_in_worker(context, self.manifest.name, config,
+                                         process_concurrency=self.process_concurrency)
+        cancelled = threading.Event()
+        runner = asyncio.create_task(asyncio.to_thread(self._parse_sync, context, cancelled))
+        try:
+            return await asyncio.shield(runner)
+        except asyncio.CancelledError:
+            cancelled.set()
+            # Native inference cannot be interrupted safely. Join it before the
+            # caller may reclaim its files or release task execution resources.
+            while not runner.done():
+                try:
+                    await asyncio.shield(runner)
+                except asyncio.CancelledError:
+                    # Repeated cancellation must not detach the native writer.
+                    continue
+                except Exception:
+                    break
+            if runner.done() and not runner.cancelled():
+                runner.exception()  # Consume a native exception after cancellation.
+            raise
 
-    def _parse_sync(self, context: ParseContext) -> ProviderResult:
+    @staticmethod
+    def _cancelled(context: ParseContext, event: threading.Event | None = None) -> bool:
+        value = context.metadata.get("task_cancel_path") or context.metadata.get("excel_cancel_path")
+        return bool((event is not None and event.is_set()) or (value and Path(str(value)).exists()))
+
+    def _get_ocr_pool(self):
+        from app.skills.inference_pool import ModelPool, get_model_pool
+        with self._pool_lock:
+            if self._model_pool is not None and self._model_pool.snapshot()["closed"]:
+                self._model_pool = None
+            if self._model_pool is None:
+                if self._ocr_factory is not None:
+                    # Injected factories may deliberately return one singleton.
+                    # They must never leak into the process-wide production pool.
+                    self._model_pool = ModelPool(self._create_ocr, capacity=1)
+                else:
+                    key = ("ocr", self.device, self.lang, self.cpu_threads, self.model_concurrency, self.enable_mkldnn)
+                    self._model_pool = get_model_pool(key, self._create_ocr, capacity=self.model_concurrency)
+            return self._model_pool
+
+    def _parse_sync(self, context: ParseContext, cancelled: threading.Event | None = None) -> ProviderResult:
         source = Path(context.file.path)
         if not source.is_file():
             return self._failed("source_not_found", f"图片文件不存在: {source}")
@@ -60,20 +125,27 @@ class PaddleOcrImageProvider(Provider):
             return self._failed("invalid_image", f"无法读取图片: {exc}")
         if width * height > self.max_pixels:
             return self._failed("ocr_input_limit_exceeded", f"图片像素超过 OCR 上限 {self.max_pixels:,}")
+        from app.skills.inference_pool import InferenceCancelled
+        cancel = lambda: self._cancelled(context, cancelled)
+        if cancel():
+            return self._failed("task_cancelled", "图片 OCR 已取消")
+        model_ready = False
         try:
-            ocr = self._create_ocr()
+            with self._get_ocr_pool().lease(cancel=cancel) as ocr:
+                model_ready = True
+                if cancel():
+                    raise InferenceCancelled("图片 OCR 已取消")
+                # The lease covers generator consumption and result conversion.
+                blocks = self._recognize_image(ocr, source)
+        except InferenceCancelled:
+            return self._failed("task_cancelled", "图片 OCR 已取消")
         except ImportError:
-            return self._failed(
-                "provider_unavailable",
-                "未安装 PaddleOCR OCR 依赖。请执行 `uv sync --group ocr` 后重试。",
-            )
+            return self._failed("provider_unavailable", "未安装 PaddleOCR OCR 依赖。请执行 `uv sync --group ocr` 后重试。")
         except Exception as exc:
-            return self._failed("ocr_initialization_failed", f"PaddleOCR 初始化失败: {exc}")
-
-        try:
-            blocks = self._recognize_image(ocr, source)
-        except Exception as exc:
-            return self._failed("provider_failed", f"PaddleOCR 识别失败: {exc}", retryable=True)
+            code = "provider_failed" if model_ready else "ocr_initialization_failed"
+            return self._failed(code, f"PaddleOCR {'识别' if model_ready else '初始化'}失败: {exc}", retryable=model_ready)
+        if cancel():
+            return self._failed("task_cancelled", "图片 OCR 已取消")
         plain_text = "\n".join(block.text for block in blocks if block.text)
         images, warnings = [], []
         artifact_dir_value = str(context.metadata.get("artifact_dir") or "")
@@ -85,12 +157,17 @@ class PaddleOcrImageProvider(Provider):
             artifact_dir.mkdir(parents=True, exist_ok=True)
         if self.layout_enabled:
             try:
-                layout = self._create_layout()
+                layout = self._create_layout(cancel=cancel)
                 images, image_blocks, layout_warnings = layout.extract(source, artifact_dir, 1)
                 blocks.extend(image_blocks)
                 warnings.extend(layout_warnings)
+            except InferenceCancelled:
+                return self._failed("task_cancelled", "图片 OCR 已取消")
             except Exception as exc:
                 warnings.append(f"layout_images_failed: 图片区域提取失败: {str(exc)[:512]}")
+        if cancel():
+            self._remove_created_images(images, artifact_dir)
+            return self._failed("task_cancelled", "图片 OCR 已取消")
         if not plain_text.strip() and not images:
             failed = self._failed("quality_insufficient", "PaddleOCR 未提取到可用文本或图片区域")
             failed.warnings = warnings
@@ -104,6 +181,11 @@ class PaddleOcrImageProvider(Provider):
             artifact_name = f"ocr-page-0001{extension}"
             shutil.copyfile(source, preview_dir / artifact_name)
             preview = {"filename": artifact_name, "content_type": mimetypes.guess_type(artifact_name)[0] or "image/png"}
+        if cancel():
+            self._remove_created_images(images, artifact_dir)
+            if preview is not None:
+                (artifact_dir / "ocr-pages" / preview["filename"]).unlink(missing_ok=True)
+            return self._failed("task_cancelled", "图片 OCR 已取消")
         page = DocumentPage(page_number=1, text=plain_text, blocks=blocks, width=width, height=height, preview=preview)
         markdown = plain_text
         for image in images:
@@ -123,14 +205,27 @@ class PaddleOcrImageProvider(Provider):
         return ProviderResult(status="partial" if warnings else "success", provider_name=self.manifest.name,
                               document=document, warnings=warnings, metrics=document.quality)
 
-    def _create_layout(self):
+    @staticmethod
+    def _remove_created_images(images: list[dict], artifact_dir: Path | None) -> None:
+        if artifact_dir is None:
+            return
+        root = artifact_dir.resolve()
+        for item in images:
+            relative = item.get("relative_path")
+            if isinstance(relative, str):
+                target = root / relative
+                if target.resolve().parent == root / "images":
+                    target.unlink(missing_ok=True)
+
+    def _create_layout(self, cancel=None):
         if not self.layout_enabled:
             return None
         from app.skills.layout_images import LayoutImageExtractor
         return LayoutImageExtractor(device=self.device, model_name=self.layout_model_name,
             threshold=self.layout_threshold,
             max_total_bytes=self.layout_max_total_bytes, max_pixels=self.max_pixels,
-            detector_factory=self._layout_factory)
+            detector_factory=self._layout_factory, model_concurrency=self.model_concurrency,
+            cpu_threads=self.cpu_threads, enable_mkldnn=self.enable_mkldnn, cancel=cancel)
 
     def _layout_provenance(self) -> dict[str, Any]:
         return {"enabled": self.layout_enabled, "model": self.layout_model_name if self.layout_enabled else None,
@@ -143,6 +238,8 @@ class PaddleOcrImageProvider(Provider):
         return PaddleOCR(
             lang=self.lang,
             device=self.device,
+            cpu_threads=self.cpu_threads,
+            enable_mkldnn=self.enable_mkldnn,
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=False,

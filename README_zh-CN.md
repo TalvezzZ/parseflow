@@ -112,6 +112,23 @@ CSV 生成只在其独立导出预算内保留真实坐标空隙；稀疏角单�
 
 缺少这些可选工具时 ParseFlow 仍可启动，但相关转换或媒体流程会报告 Provider 不可用。
 
+### OCR / 版面模型并发推理（当前工作区）
+
+PP-OCR与PP-DocLayout-M分别使用独立预测器的惰性实例池，每个实例租约覆盖完整推理生成器和结果消费，同一实例不会被多个调用同时进入。PDF按有界窗口提交页面，并按原始顺序合并；渲染在生产线程执行，页图在渲染生成器删除前复制到私有等待区。
+
+```dotenv
+OCR_MODEL_CONCURRENCY=8
+OCR_PAGE_CONCURRENCY=8
+OCR_CPU_THREADS=2
+TASK_MAX_CONCURRENT_EXECUTIONS=8
+```
+
+资源较少时可将前两项设为4，任务执行槽也需足够，8份独立图片才能同时到达模型池。原部署显式覆盖（例如任务槽=2）仍然生效。实例按需创建并复用，首次初始化串行，预热后独立推理。任务槽默认增加影响所有任务类型，需结合总工作负载配置；媒体自己的并发上限不变。
+
+本机8逻辑CPU/16GiB Apple Silicon上，8张1000×500生成文本图片均正确完成，OCR与版面推理租约实际峰值均8，预热后合计推理约24.7秒，进程峰值RSS约2.37GiB。该测试验证并发及正确性，未证明8倍吞吐或高分辨率扫描页容量；模型权重已缓存，运行时选择PP-OCRv6_medium_det/rec和PP-DocLayout-M。详见 [方案与验证](docs/ocr-concurrency.md)，可显式执行 `python -m scripts.benchmark_ocr_concurrency --concurrency 8 --layout` 复现。
+
+取消后停止新页提交和模型池等待，并等待已进入的native推理退出后再清理。线程不能强制中断正在运行的Paddle调用，取消/关闭可能等待该调用结束。故障实例剔除后按需补建，正常服务关闭时释放池。此改造不增加公式或视觉语言模型。
+
 ### 为扫描 PDF 与图片启用本地 OCR
 
 安装一次可选本地 OCR 组（含本地 CPU 的 `paddlepaddle` 推理引擎、PaddleOCR 与 PDF 渲染支持）：

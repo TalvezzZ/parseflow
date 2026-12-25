@@ -278,7 +278,7 @@ def test_module_import_does_not_import_paddle(monkeypatch):
     assert imported.LayoutImageExtractor().model_name == "PP-DocLayout-M"
 
 
-def test_default_model_is_lazily_cached_and_predict_serialized(image, tmp_path, monkeypatch):
+def test_default_model_is_lazily_pooled_and_can_overlap(image, tmp_path, monkeypatch):
     models = []
     active = 0
     peak = 0
@@ -302,14 +302,20 @@ def test_default_model_is_lazily_cached_and_predict_serialized(image, tmp_path, 
         def close(self):
             self.closed = True
     monkeypatch.setitem(sys.modules, "paddleocr", SimpleNamespace(LayoutDetection=Model))
-    monkeypatch.setattr(module, "_MODEL_CACHE", module.OrderedDict())
+    from app.skills.inference_pool import close_model_pools
+    close_model_pools()
     first, second = LayoutImageExtractor(), LayoutImageExtractor()
     assert not models
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda task: task[0].extract(image, task[1], 1), [(first, tmp_path / "a"), (second, tmp_path / "b")]))
-    assert all(len(result[0]) == 1 for result in results)
-    assert len(models) == 1 and peak == 1
-    assert models[0].kwargs == {"model_name": "PP-DocLayout-M", "device": "cpu"}
-    LayoutImageExtractor(model_name="test-2").extract(image, tmp_path / "c", 1)
-    LayoutImageExtractor(model_name="test-3").extract(image, tmp_path / "d", 1)
-    assert len(module._MODEL_CACHE) == 2 and models[0].closed
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda task: task[0].extract(image, task[1], 1), [(first, tmp_path / "a"), (second, tmp_path / "b")]))
+        assert all(len(result[0]) == 1 for result in results)
+        assert len(models) == 2 and peak == 2
+        assert models[0].kwargs == {"model_name": "PP-DocLayout-M", "device": "cpu", "cpu_threads": 2, "enable_mkldnn": False}
+        LayoutImageExtractor().extract(image, tmp_path / "c", 1)
+        assert len(models) == 2
+        LayoutImageExtractor(model_name="test-2").extract(image, tmp_path / "d", 1)
+        assert len(models) == 3
+    finally:
+        close_model_pools()
+    assert all(model.closed for model in models)

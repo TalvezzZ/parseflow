@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     image_ocr_lang: str = "ch"
     image_ocr_max_pixels: int = 20_000_000
     ocr_layout_images_enabled: bool = True
+    ocr_model_concurrency: int = Field(default=8, ge=1, le=8)
+    ocr_page_concurrency: int = Field(default=8, ge=1, le=8)
+    ocr_cpu_threads: int = Field(default=2, ge=1, le=16)
+    ocr_enable_mkldnn: bool = False
+    # Native OCR runs outside the API interpreter. Bound total image/PDF workers.
+    ocr_process_concurrency: int = Field(default=1, ge=1, le=8)
     # 资产投递：结果里是否给出图片签名地址；none 时只给 asset_id，不签发 URL。
     asset_delivery: Literal["url", "none"] = "url"
     asset_signing_secret: str | None = None
@@ -71,7 +77,7 @@ class Settings(BaseSettings):
     excel_max_preview_bytes: int = Field(default=1_000_000, ge=0, le=4_000_000)
     excel_max_storage_mb: int = Field(default=4096, ge=1)
     ppt_normal_provider: str = "ppt.normal.python-pptx"
-    task_max_concurrent_executions: int = Field(default=2, ge=1)
+    task_max_concurrent_executions: int = Field(default=8, ge=1)
     task_queue_max_size: int = Field(default=100, ge=1)
     task_default_timeout_seconds: int = Field(default=1800, gt=0)
     task_result_ttl_seconds: int = Field(default=86400, ge=0)

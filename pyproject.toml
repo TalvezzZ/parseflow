@@ -42,7 +42,8 @@ dev = [
     "httpx>=0.27.0",
 ]
 ocr = [
-    "paddlepaddle>=3.0.0,<4.0.0",
+    # 3.3.1 fails on PP-OCRv6 OneDNN nearest_interp PIR attributes.
+    "paddlepaddle==3.2.2",
     "paddleocr>=3.0.0,<4.0.0",
     "pypdfium2>=4.30.0",
 ]
